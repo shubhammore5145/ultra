@@ -2,6 +2,7 @@ import type { DamagedItem, StockMovement, SalesReturn, CashCounterClosing } from
 import { getGreenApiConfig, checkGreenApiStatus, sendGreenApiMessage, logoutGreenApi } from './greenApi';
 import { parseAndValidateToken } from './tokenSecurity';
 import { idbSet } from './storage';
+import { getShopJson, setShopJson } from './shopStorage';
 
 // Use relative path for API so it works perfectly with Vite proxy or production
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -43,32 +44,26 @@ export interface RecycleBinItemStorage {
 
 export const RECYCLE_BIN_STORAGE_KEY = 'martgpt_recycle_bin';
 
-export function getLocalRecycleBin(): RecycleBinItemStorage {
-  try {
-    const raw = localStorage.getItem(RECYCLE_BIN_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        products: Array.isArray(parsed?.products) ? parsed.products : [],
-        transactions: Array.isArray(parsed?.transactions) ? parsed.transactions : [],
-        customers: Array.isArray(parsed?.customers) ? parsed.customers : []
-      };
-    }
-  } catch {}
-  return { products: [], transactions: [], customers: [] };
+export function getLocalRecycleBin(shopId?: string): RecycleBinItemStorage {
+  const sid = shopId || getShopId();
+  if (!sid) return { products: [], transactions: [], customers: [] };
+  const parsed = getShopJson<Partial<RecycleBinItemStorage> | null>(RECYCLE_BIN_STORAGE_KEY, null, sid);
+  return {
+    products: Array.isArray(parsed?.products) ? parsed!.products : [],
+    transactions: Array.isArray(parsed?.transactions) ? parsed!.transactions : [],
+    customers: Array.isArray(parsed?.customers) ? parsed!.customers : []
+  };
 }
 
-export function saveLocalRecycleBin(data: RecycleBinItemStorage) {
-  try {
-    const capped: RecycleBinItemStorage = {
-      products: Array.isArray(data.products) ? data.products.slice(0, 200) : [],
-      transactions: Array.isArray(data.transactions) ? data.transactions.slice(0, 200) : [],
-      customers: Array.isArray(data.customers) ? data.customers.slice(0, 200) : []
-    };
-    localStorage.setItem(RECYCLE_BIN_STORAGE_KEY, JSON.stringify(capped));
-  } catch (e) {
-    console.warn('Failed to save recycle bin to localStorage:', e);
-  }
+export function saveLocalRecycleBin(data: RecycleBinItemStorage, shopId?: string) {
+  const sid = shopId || getShopId();
+  if (!sid) return;
+  const capped: RecycleBinItemStorage = {
+    products: Array.isArray(data.products) ? data.products.slice(0, 200) : [],
+    transactions: Array.isArray(data.transactions) ? data.transactions.slice(0, 200) : [],
+    customers: Array.isArray(data.customers) ? data.customers.slice(0, 200) : []
+  };
+  setShopJson(RECYCLE_BIN_STORAGE_KEY, capped, sid);
 }
 
 export function addLocalRecycleItem(type: 'product' | 'transaction' | 'customer', item: any) {
@@ -255,31 +250,33 @@ async function fetchAPI(endpoint: string, options: RequestInit = {}) {
   return data;
 }
 
-// ── OFFLINE QUEUE & SYNC HELPERS ──────────────────────────────
-export function getOfflineQueue(): any[] {
-  try {
-    const raw = localStorage.getItem('pos_offline_queue');
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
+// ── OFFLINE QUEUE & SYNC HELPERS (Strictly Shop-Scoped) ─────────
+export function getOfflineQueue(shopId?: string): any[] {
+  const sid = shopId || getShopId();
+  if (!sid) return [];
+  const list = getShopJson<any[]>('pos_offline_queue', [], sid);
+  return Array.isArray(list) ? list.filter((it) => !it?.shopId || it.shopId === sid) : [];
 }
 
-export function saveOfflineQueue(queue: any[]) {
-  try {
-    localStorage.setItem('pos_offline_queue', JSON.stringify(queue));
-  } catch (e) {}
-  idbSet('pos_offline_queue', queue).catch(() => {});
+export function saveOfflineQueue(queue: any[], shopId?: string) {
+  const sid = shopId || getShopId();
+  if (!sid) return;
+  const scopedList = Array.isArray(queue) ? queue.map((it) => ({ ...it, shopId: it?.shopId || sid })) : [];
+  setShopJson('pos_offline_queue', scopedList, sid);
+  idbSet(`pos_offline_queue__${sid}`, scopedList).catch(() => {});
 }
 
 export async function syncOfflineQueue(): Promise<{ synced: number; remaining: number }> {
-  const queue = getOfflineQueue();
+  const sid = getShopId();
+  if (!sid) return { synced: 0, remaining: 0 };
+  const queue = getOfflineQueue(sid);
   if (queue.length === 0) return { synced: 0, remaining: 0 };
 
   let synced = 0;
   const remaining: any[] = [];
 
   for (const item of queue) {
+    if (item?.shopId && item.shopId !== sid) continue;
     try {
       await fetchAPI('/transactions', {
         method: 'POST',
@@ -292,7 +289,7 @@ export async function syncOfflineQueue(): Promise<{ synced: number; remaining: n
     }
   }
 
-  saveOfflineQueue(remaining);
+  saveOfflineQueue(remaining, sid);
   return { synced, remaining: remaining.length };
 }
 
@@ -428,15 +425,17 @@ export const api = {
         return await fetchAPI('/transactions', { method: 'POST', body: JSON.stringify(data) });
       } catch (err: any) {
         console.warn('Network issue during checkout. Storing transaction in offline queue:', err.message);
-        const queue = getOfflineQueue();
+        const sid = getShopId();
+        const queue = getOfflineQueue(sid || undefined);
         const offlineItem = {
           ...data,
+          ...(sid ? { shopId: sid } : {}),
           id: data.id || ('off_' + Date.now().toString(36)),
           createdAt: data.createdAt || new Date().toISOString(),
           isOffline: true
         };
         queue.push(offlineItem);
-        saveOfflineQueue(queue);
+        saveOfflineQueue(queue, sid || undefined);
         return { success: true, data: offlineItem, offline: true };
       }
     },
@@ -532,13 +531,15 @@ export const api = {
   },
   whatsapp: {
     status: async (shopId?: string) => {
-      const greenConf = getGreenApiConfig();
-      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance) {
+      const sid = shopId || getShopId();
+      const greenConf = getGreenApiConfig(sid || undefined);
+      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && !greenConf.idInstance.includes('@')) {
         try {
           const st = await checkGreenApiStatus(greenConf);
           return {
             status: st.isAuthorized ? 'CONNECTED' : (st.state === 'notAuthorized' ? 'NEEDS_QR' : 'DISCONNECTED'),
             provider: 'green_api',
+            autoSendEnabled: true,
             info: { phone: st.phone || '', pushname: st.pushname || 'Green API' },
             error: st.isAuthorized ? null : st.message
           };
@@ -546,7 +547,6 @@ export const api = {
           console.warn('Green API status check error:', e.message);
         }
       }
-      const sid = shopId || getShopId();
       return fetchAPI('/whatsapp/status' + (sid ? `?shopId=${encodeURIComponent(sid)}` : ''), { method: 'GET' });
     },
     start: (shopId?: string) => {
@@ -554,7 +554,8 @@ export const api = {
       return fetchAPI('/whatsapp/start', { method: 'POST', body: JSON.stringify({ shopId: sid }) });
     },
     logout: async (shopId?: string) => {
-      const greenConf = getGreenApiConfig();
+      const sid = shopId || getShopId();
+      const greenConf = getGreenApiConfig(sid || undefined);
       if (greenConf.enabled && greenConf.idInstance) {
         try {
           await logoutGreenApi(greenConf);
@@ -562,7 +563,6 @@ export const api = {
           console.warn('Green API logout error:', e.message);
         }
       }
-      const sid = shopId || getShopId();
       try {
         return await fetchAPI('/whatsapp/logout', { method: 'POST', body: JSON.stringify({ shopId: sid }) });
       } catch {
@@ -570,57 +570,65 @@ export const api = {
       }
     },
     send: async (phone: string, message: string, shopId?: string) => {
-      const greenConf = getGreenApiConfig();
-      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance) {
+      const sid = shopId || getShopId();
+      const greenConf = getGreenApiConfig(sid || undefined);
+      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && !greenConf.idInstance.includes('@')) {
         const res = await sendGreenApiMessage(phone, message, greenConf);
         if (res.success) {
           return { success: true, message: 'Message sent via Green API', idMessage: res.idMessage };
         }
-        throw new Error(res.error || 'Failed to send message via Green API');
+        console.warn('Direct Green API send failed, falling back to backend dispatcher:', res.error);
       }
-      const sid = shopId || getShopId();
       return fetchAPI('/whatsapp/send', { method: 'POST', body: JSON.stringify({ phone, message, shopId: sid }) });
     },
     sendBill: async (phone: string, message: string, billNo?: string, shopId?: string) => {
-      const greenConf = getGreenApiConfig();
-      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance) {
+      const sid = shopId || getShopId();
+      const greenConf = getGreenApiConfig(sid || undefined);
+      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && !greenConf.idInstance.includes('@')) {
         const res = await sendGreenApiMessage(phone, message, greenConf);
         if (res.success) {
           return { success: true, message: `WhatsApp bill #${billNo || ''} sent to +91 ${phone} via Green API`, idMessage: res.idMessage };
         }
-        throw new Error(res.error || 'Failed to send bill via Green API');
+        console.warn('Direct Green API bill send failed, falling back to backend dispatcher:', res.error);
       }
-      const sid = shopId || getShopId();
       return fetchAPI('/whatsapp/send-bill', { method: 'POST', body: JSON.stringify({ phone, message, billNo, shopId: sid }) });
     },
     sendBulkReminder: async (customers: any[], shopName?: string, shopId?: string) => {
-      const greenConf = getGreenApiConfig();
-      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance) {
+      const sid = shopId || getShopId();
+      const greenConf = getGreenApiConfig(sid || undefined);
+      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && !greenConf.idInstance.includes('@')) {
         const results = { total: customers.length, sent: 0, failed: 0, details: [] as any[] };
         for (const c of customers) {
-          if (!c.phone) {
+          const cleanPh = String(c.phone || '').replace(/\D/g, '').slice(-10);
+          const bal = Number(c.balance ?? c.udhar ?? 0);
+          if (cleanPh.length !== 10 || bal <= 0) {
             results.failed++;
+            results.details.push({
+              name: c.name,
+              phone: c.phone,
+              status: 'skipped',
+              reason: cleanPh.length !== 10 ? 'Invalid phone number' : 'Zero balance'
+            });
             continue;
           }
-          const bal = Number(c.balance || c.udhar || 0);
-          const msg = `Namaste ${c.name} ji,\nThis is a gentle payment reminder from *${shopName || 'our store'}*.\nYour outstanding udhar balance is *₹${bal.toLocaleString('en-IN')}*.\nPlease clear the dues at your earliest convenience.\nThank you! 🙏`;
-          const res = await sendGreenApiMessage(c.phone, msg, greenConf);
+          const msg = `🙏 *Hello ${c.name},*\n\nThis is a gentle reminder from *${shopName || 'our store'}*:\nYour outstanding udhar balance is *₹${bal.toFixed(2)}*.\nPlease clear the dues at your earliest convenience.\n\nThank you! 💐`;
+          const res = await sendGreenApiMessage(cleanPh, msg, greenConf);
           if (res.success) {
             results.sent++;
-            results.details.push({ name: c.name, phone: c.phone, status: 'sent' });
+            results.details.push({ name: c.name, phone: cleanPh, status: 'sent' });
           } else {
             results.failed++;
-            results.details.push({ name: c.name, phone: c.phone, status: 'failed', error: res.error });
+            results.details.push({ name: c.name, phone: cleanPh, status: 'failed', error: res.error });
           }
           await new Promise(r => setTimeout(r, 600)); // anti-spam throttle
         }
         return results;
       }
-      const sid = shopId || getShopId();
       return fetchAPI('/whatsapp/bulk-reminder', { method: 'POST', body: JSON.stringify({ customers, shopName, shopId: sid }) });
     },
     sendNightlySummary: async (data: { shopId?: string; targetPhone?: string; summaryText?: string }) => {
-      const greenConf = getGreenApiConfig();
+      const sid = data.shopId || getShopId();
+      const greenConf = getGreenApiConfig(sid || undefined);
       if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && data.targetPhone && data.summaryText) {
         const res = await sendGreenApiMessage(data.targetPhone, data.summaryText, greenConf);
         if (res.success) {

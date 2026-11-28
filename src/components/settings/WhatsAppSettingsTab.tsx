@@ -45,7 +45,7 @@ interface WhatsAppSettingsTabProps {
   greenQrData: string | null;
   handleFetchGreenQr: () => void;
   loadingGreenQr: boolean;
-  handleSaveGreenApiSettings: () => void;
+  handleSaveGreenApiSettings: (opts?: { forceEnable?: boolean }) => void;
   savingGreen: boolean;
   testPhone: string;
   setTestPhone: (v: string) => void;
@@ -141,42 +141,74 @@ export function WhatsAppSettingsTab({
             <div className="space-y-6">
               {/* Status Header */}
               {greenStatus?.isAuthorized ? (
-                <div className="p-6 bg-green-500/10 dark:bg-green-950/30 rounded-2xl border border-green-300 dark:border-green-800 text-center space-y-3">
-                  <CheckCircle className="h-14 w-14 text-green-600 dark:text-green-400 mx-auto" />
-                  <h3 className="text-xl font-bold text-green-700 dark:text-green-300">
-                    Green API WhatsApp Active & Connected! 🟢
-                  </h3>
-                  <p className="text-sm text-muted-foreground max-w-lg mx-auto">
-                    Your WhatsApp account is active in the cloud. Customer bills, receipts, and Udhar reminders will be delivered 24/7 automatically without keeping any computer running.
-                  </p>
-                  {greenStatus.phone && (
-                    <div className="inline-block bg-white dark:bg-black/50 px-4 py-2 rounded-xl border border-green-300 dark:border-green-800 font-mono font-bold text-green-800 dark:text-green-300 text-sm shadow-2xs">
-                      Linked Number: +{greenStatus.phone} {greenStatus.pushname && `(${greenStatus.pushname})`}
+                greenConfig.enabled ? (
+                  <div className="p-6 bg-green-500/10 dark:bg-green-950/30 rounded-2xl border border-green-300 dark:border-green-800 text-center space-y-3">
+                    <CheckCircle className="h-14 w-14 text-green-600 dark:text-green-400 mx-auto" />
+                    <h3 className="text-xl font-bold text-green-700 dark:text-green-300">
+                      Green API WhatsApp Active & Auto-Sending Enabled! 🟢
+                    </h3>
+                    <p className="text-sm text-muted-foreground max-w-lg mx-auto">
+                      Your WhatsApp account is active in the cloud. Customer bills, receipts, and Udhar reminders will be delivered 24/7 automatically without keeping any computer running.
+                    </p>
+                    {greenStatus.phone && (
+                      <div className="inline-block bg-white dark:bg-black/50 px-4 py-2 rounded-xl border border-green-300 dark:border-green-800 font-mono font-bold text-green-800 dark:text-green-300 text-sm shadow-2xs">
+                        Linked Number: +{greenStatus.phone} {greenStatus.pushname && `(${greenStatus.pushname})`}
+                      </div>
+                    )}
+                    <div className="flex justify-center gap-3 pt-2">
+                      <Button
+                        type="button"
+                        onClick={handleCheckGreenApi}
+                        disabled={checkingGreen}
+                        variant="outline"
+                        size="sm"
+                        className="gap-1.5"
+                      >
+                        {checkingGreen ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                        Refresh Status
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={handleLogoutGreen}
+                        variant="outline"
+                        size="sm"
+                        className="text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                      >
+                        Unlink Device
+                      </Button>
                     </div>
-                  )}
-                  <div className="flex justify-center gap-3 pt-2">
-                    <Button
-                      type="button"
-                      onClick={handleCheckGreenApi}
-                      disabled={checkingGreen}
-                      variant="outline"
-                      size="sm"
-                      className="gap-1.5"
-                    >
-                      {checkingGreen ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                      Refresh Status
-                    </Button>
-                    <Button
-                      type="button"
-                      onClick={handleLogoutGreen}
-                      variant="outline"
-                      size="sm"
-                      className="text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                    >
-                      Unlink Device
-                    </Button>
                   </div>
-                </div>
+                ) : (
+                  <div className="p-6 bg-amber-500/10 dark:bg-amber-950/30 rounded-2xl border-2 border-amber-400 dark:border-amber-700 text-center space-y-3">
+                    <AlertCircle className="h-12 w-12 text-amber-600 dark:text-amber-400 mx-auto" />
+                    <h3 className="text-lg font-extrabold text-amber-800 dark:text-amber-300">
+                      WhatsApp Connected, But Auto-Sending is OFF ⚠️
+                    </h3>
+                    <p className="text-sm text-muted-foreground max-w-lg mx-auto">
+                      Your Green API account is linked, but automatic bills and daily summaries are paused because <strong>"Enable Green API for automatic checkout billing"</strong> is turned off.
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-3 pt-1">
+                      <Button
+                        type="button"
+                        onClick={() => handleSaveGreenApiSettings({ forceEnable: true })}
+                        disabled={savingGreen}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-2 shadow-sm cursor-pointer"
+                      >
+                        {savingGreen ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
+                        Enable Auto-Sending & Save Now
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={handleLogoutGreen}
+                        variant="outline"
+                        size="sm"
+                        className="text-red-500 hover:text-red-600"
+                      >
+                        Unlink Device
+                      </Button>
+                    </div>
+                  </div>
+                )
               ) : greenStatus?.state === 'notAuthorized' ? (
                 <div className="p-6 bg-amber-500/10 dark:bg-amber-950/30 rounded-2xl border border-amber-300 dark:border-amber-800 text-center space-y-4">
                   <AlertCircle className="h-12 w-12 text-amber-600 dark:text-amber-400 mx-auto" />
@@ -334,7 +366,7 @@ export function WhatsAppSettingsTab({
                     </Button>
                     <Button
                       type="button"
-                      onClick={handleSaveGreenApiSettings}
+                      onClick={() => handleSaveGreenApiSettings()}
                       disabled={savingGreen || isEmailEntered}
                       className="bg-green-600 hover:bg-green-700 text-white text-xs h-9 gap-1.5 font-semibold"
                     >

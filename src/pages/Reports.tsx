@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import { api } from '../lib/api';
 import { formatWhatsAppBillText } from '../lib/whatsappBillText';
+import { sendOrFallbackWhatsApp } from '../lib/whatsappDispatch';
 import { useAuth } from '../contexts/AuthContext';
 import { usePlan } from '../contexts/PlanContext';
 import { Button } from '../components/ui/button';
@@ -633,9 +634,10 @@ export default function Reports() {
                                   <Printer className="h-3 w-3" /> Print
                                 </a>
                                 {phone && (
-                                  <a
-                                    href={`https://wa.me/91${phone}?text=${encodeURIComponent(
-                                      formatWhatsAppBillText({
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const msg = formatWhatsAppBillText({
                                         shopName: shopData?.name,
                                         shopAddress: shopData?.address,
                                         shopPhone: shopData?.phone,
@@ -647,15 +649,23 @@ export default function Reports() {
                                         discountAmount: Number(s.discountAmount || 0),
                                         totalAmount: Number(s.totalAmount || (s as any).total || 0),
                                         paymentMethod: s.paymentMethod || 'CASH'
-                                      })
-                                    )}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="p-1 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                                    title="Share on WhatsApp"
+                                      });
+                                      const res = await sendOrFallbackWhatsApp({
+                                        phone,
+                                        message: msg,
+                                        shopId: shopData?.shopId,
+                                        billNo: s.id.slice(0, 8),
+                                        openFallback: true
+                                      });
+                                      if (res.method === 'auto' && res.success) {
+                                        alert(`✅ WhatsApp bill sent automatically to +91 ${res.phone}!`);
+                                      }
+                                    }}
+                                    className="p-1 rounded-lg text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                                    title="Send Bill on WhatsApp"
                                   >
                                     <MessageCircle className="h-3.5 w-3.5" />
-                                  </a>
+                                  </button>
                                 )}
                               </div>
                             </td>

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { api, getOfflineQueue, syncOfflineQueue } from '../lib/api';
+import { getShopJson, setShopJson, clearLegacyUnscopedCaches, resolveShopGstEnabled } from '../lib/shopStorage';
 import { 
   getGreenApiConfig, 
   saveGreenApiConfig, 
@@ -34,7 +35,7 @@ import {
   logoutGreenApi, 
   sendGreenApiMessage 
 } from '../lib/greenApi';
-import type { GreenApiConfig, GreenApiStatus } from '../lib/greenApi';
+import type { GreenApiStatus } from '../lib/greenApi';
 
 // Modular Sub-components
 import { HardwareSettingsTab } from '../components/settings/HardwareSettingsTab';
@@ -45,11 +46,11 @@ import { DataVaultSettingsTab } from '../components/settings/DataVaultSettingsTa
 import { StaffPermissionsModal } from '../components/settings/StaffPermissionsModal';
 
 export default function Settings() {
-  const navigate = useNavigate();
-  const { userData, shopData, logout } = useAuth();
+  const _navigate = useNavigate();
+  const { userData: _userData, shopData, updateShopData, logout: _logout } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [_copied, _setCopied] = useState(false);
   const [formData, setFormData] = useState({
     shopName: '',
     ownerName: '',
@@ -61,15 +62,7 @@ export default function Settings() {
   });
 
   // GST Billing Mode (Enabled for GST shops, Disabled for small kirana stores)
-  const [gstEnabled, setGstEnabled] = useState<boolean>(() => {
-    try {
-      const explicitFlag = localStorage.getItem('shop_gst_enabled');
-      if (explicitFlag !== null) {
-        return JSON.parse(explicitFlag) === true;
-      }
-    } catch {}
-    return true;
-  });
+  const [gstEnabled, setGstEnabled] = useState<boolean>(() => resolveShopGstEnabled(shopData));
 
   // POS Hardware State (Thermal Printer & Barcode Scanner Gun)
   const [hardwareSettings, setHardwareSettings] = useState<HardwareSettingsState>({
@@ -223,10 +216,10 @@ export default function Settings() {
       });
 
       const settings = (shopData as any).settings || {};
-      const savedGstFlag = localStorage.getItem('shop_gst_enabled');
-      const isGstOn = savedGstFlag !== null
-        ? JSON.parse(savedGstFlag) === true
-        : (settings.gstEnabled !== undefined 
+      const explicitGst = getShopJson<boolean | null>('shop_gst_enabled', null, shopData.shopId);
+      const isGstOn = typeof explicitGst === 'boolean'
+        ? explicitGst
+        : (settings.gstEnabled !== undefined
             ? Boolean(settings.gstEnabled)
             : Boolean(shopData.gstNumber && shopData.gstNumber.trim().length > 0));
       setGstEnabled(isGstOn);
@@ -238,13 +231,17 @@ export default function Settings() {
         billDelaySeconds: typeof settings.billDelaySeconds === 'number' ? settings.billDelaySeconds : 5
       });
 
-      const savedGreen = getGreenApiConfig();
+      const savedGreen = getGreenApiConfig(shopData.shopId);
       const shopGreen = settings.greenApi;
+      const resolvedGreenId = (shopGreen?.idInstance ?? savedGreen.idInstance ?? '').trim();
+      const resolvedGreenToken = (shopGreen?.apiTokenInstance ?? savedGreen.apiTokenInstance ?? '').trim();
       const initialGreen: GreenApiConfigState = {
-        idInstance: (shopGreen?.idInstance || savedGreen.idInstance || '').trim(),
-        apiTokenInstance: (shopGreen?.apiTokenInstance || savedGreen.apiTokenInstance || '').trim(),
+        idInstance: resolvedGreenId,
+        apiTokenInstance: resolvedGreenToken,
         apiUrl: (shopGreen?.apiUrl || savedGreen.apiUrl || 'https://api.green-api.com').trim(),
-        enabled: shopGreen?.enabled !== undefined ? Boolean(shopGreen.enabled) : (savedGreen.enabled || Boolean(savedGreen.idInstance))
+        enabled: shopGreen?.enabled !== undefined
+          ? Boolean(shopGreen.enabled)
+          : (savedGreen.enabled || Boolean(resolvedGreenId))
       };
       setGreenConfig(initialGreen);
       if (settings.whatsappProvider) {
@@ -257,12 +254,8 @@ export default function Settings() {
         checkGreenApiStatus(initialGreen).then(st => setGreenStatus(st)).catch(() => {});
       }
 
-      // Load Hardware Settings with LocalStorage Cache Support
-      let localHardware: any = {};
-      try {
-        const savedRaw = localStorage.getItem('hardware_settings');
-        if (savedRaw) localHardware = JSON.parse(savedRaw);
-      } catch {}
+      // Load Hardware Settings with Strictly Scoped LocalStorage Cache Support
+      const localHardware = getShopJson<Record<string, any>>('hardware_settings', {}, shopData.shopId) || {};
 
       setHardwareSettings({
         paperSize: localHardware.paperSize || settings.paperSize || (shopData as any).receiptPaperSize || '80mm',
@@ -370,19 +363,26 @@ export default function Settings() {
     setScannerTestInput('');
   };
 
+  const buildMergedSettings = (overrides: Record<string, any> = {}) => ({
+    ...((shopData as any)?.settings || {}),
+    gstEnabled,
+    taxEnabled: gstEnabled,
+    whatsappSummaryEnabled: whatsappSettings.summaryEnabled,
+    whatsappSummaryTime: whatsappSettings.summaryTime,
+    whatsappSummaryPhone: whatsappSettings.summaryPhone,
+    billDelaySeconds: whatsappSettings.billDelaySeconds,
+    greenApi: greenConfig,
+    whatsappProvider: waProvider,
+    ...hardwareSettings,
+    ...overrides
+  });
+
   const handleSaveHardware = async () => {
+    if (!shopData?.shopId) return;
     setSavingHardware(true);
     try {
-      try {
-        localStorage.setItem('hardware_settings', JSON.stringify(hardwareSettings));
-        const rawShop = localStorage.getItem('auth_shop');
-        if (rawShop) {
-          const parsedShop = JSON.parse(rawShop);
-          parsedShop.settings = { ...(parsedShop.settings || {}), ...hardwareSettings };
-          parsedShop.receiptPaperSize = hardwareSettings.paperSize;
-          localStorage.setItem('auth_shop', JSON.stringify(parsedShop));
-        }
-      } catch {}
+      const mergedSettings = buildMergedSettings();
+      setShopJson('hardware_settings', hardwareSettings, shopData.shopId);
 
       await api.shops.update({
         name: formData.shopName,
@@ -394,10 +394,21 @@ export default function Settings() {
         receiptHeader: hardwareSettings.receiptHeader,
         receiptFooter: hardwareSettings.receiptFooter,
         receiptPaperSize: hardwareSettings.paperSize,
-        settings: {
-          ...((shopData as any)?.settings || {}),
-          ...hardwareSettings
-        }
+        settings: mergedSettings
+      });
+      updateShopData({
+        ...(shopData as any),
+        name: formData.shopName,
+        shopName: formData.shopName,
+        ownerName: formData.ownerName,
+        phone: formData.phone,
+        address: formData.address,
+        upiId: formData.upiId,
+        publicUrl: formData.publicUrl,
+        receiptHeader: hardwareSettings.receiptHeader,
+        receiptFooter: hardwareSettings.receiptFooter,
+        receiptPaperSize: hardwareSettings.paperSize,
+        settings: mergedSettings
       });
       alert('Hardware (Printer & Barcode Scanner) settings saved! ✅');
     } catch (err: any) {
@@ -473,14 +484,27 @@ export default function Settings() {
     }
   };
 
-  const handleSaveGreenApiSettings = async () => {
+  const handleSaveGreenApiSettings = async (opts?: { forceEnable?: boolean }) => {
     if (greenConfig.idInstance.includes('@')) {
       alert('Invalid Instance ID! Please enter your numeric Green API idInstance (e.g. 7103123456), NOT your email address.');
       return;
     }
+    const effectiveGreen: GreenApiConfigState = {
+      ...greenConfig,
+      enabled: opts?.forceEnable ? true : greenConfig.enabled
+    };
+    if (opts?.forceEnable) {
+      setGreenConfig(effectiveGreen);
+    }
+
     setSavingGreen(true);
     try {
-      saveGreenApiConfig(greenConfig);
+      saveGreenApiConfig(effectiveGreen, shopData?.shopId);
+      const mergedSettings = buildMergedSettings({
+        greenApi: effectiveGreen,
+        whatsappProvider: waProvider
+      });
+
       if (shopData?.shopId) {
         await api.shops.update({
           name: formData.shopName,
@@ -490,15 +514,26 @@ export default function Settings() {
           gstNumber: formData.gstNumber?.trim() || null,
           upiId: formData.upiId,
           publicUrl: formData.publicUrl,
-          settings: {
-            ...((shopData as any)?.settings || {}),
-            greenApi: greenConfig,
-            whatsappProvider: waProvider
-          }
+          settings: mergedSettings
+        });
+        updateShopData({
+          ...(shopData as any),
+          name: formData.shopName,
+          shopName: formData.shopName,
+          ownerName: formData.ownerName,
+          phone: formData.phone,
+          address: formData.address,
+          upiId: formData.upiId,
+          publicUrl: formData.publicUrl,
+          settings: mergedSettings
         });
       }
-      alert('Green API settings saved successfully! ✅');
-      if (greenConfig.idInstance && greenConfig.apiTokenInstance) {
+      alert(
+        effectiveGreen.enabled
+          ? 'Green API settings saved & Auto-Sending enabled! ✅'
+          : 'Green API credentials saved! Note: Automatic checkout billing is currently turned OFF.'
+      );
+      if (effectiveGreen.idInstance && effectiveGreen.apiTokenInstance) {
         handleCheckGreenApi();
       }
     } catch (err: any) {
@@ -540,7 +575,10 @@ export default function Settings() {
       if (waProvider === 'green_api') {
         const res = await sendGreenApiMessage(testPhone, msg, greenConfig);
         if (res.success) {
-          setTestResult(`WhatsApp test message delivered successfully! ✅ (ID: ${res.idMessage || 'sent'})`);
+          const suffix = !greenConfig.enabled
+            ? ' ⚠️ Note: Auto checkout sending is still UNCHECKED — enable & save it above for automatic POS bills!'
+            : '';
+          setTestResult(`WhatsApp test message delivered successfully! ✅ (ID: ${res.idMessage || 'sent'})${suffix}`);
         } else {
           setTestResult(`Error: ${res.error || 'Failed to send'}`);
         }
@@ -562,31 +600,27 @@ export default function Settings() {
     setSaving(true);
     try {
       const finalGst = gstEnabled ? (formData.gstNumber?.trim() || null) : null;
-      const currentSettings = (shopData as any)?.settings || {};
-      const updatedSettings = {
-        ...currentSettings,
-        gstEnabled: gstEnabled,
-        taxEnabled: gstEnabled,
-        whatsappSummaryEnabled: whatsappSettings.summaryEnabled,
-        whatsappSummaryTime: whatsappSettings.summaryTime,
-        whatsappSummaryPhone: whatsappSettings.summaryPhone,
-        billDelaySeconds: whatsappSettings.billDelaySeconds
-      };
+      const updatedSettings = buildMergedSettings({
+        gstEnabled,
+        taxEnabled: gstEnabled
+      });
 
-      // Immediately sync with localStorage for instantaneous client-side UI updates
-      try {
-        localStorage.setItem('shop_gst_enabled', JSON.stringify(gstEnabled));
-        const rawShop = localStorage.getItem('auth_shop');
-        if (rawShop) {
-          const parsedShop = JSON.parse(rawShop);
-          parsedShop.gstNumber = finalGst;
-          parsedShop.settings = updatedSettings;
-          localStorage.setItem('auth_shop', JSON.stringify(parsedShop));
-        }
-      } catch {}
+      setShopJson('shop_gst_enabled', gstEnabled, shopData.shopId);
 
       await api.shops.update({
         name: formData.shopName,
+        ownerName: formData.ownerName,
+        phone: formData.phone,
+        address: formData.address,
+        gstNumber: finalGst,
+        upiId: formData.upiId,
+        publicUrl: formData.publicUrl.trim().replace(/\/$/, ''),
+        settings: updatedSettings
+      });
+      updateShopData({
+        ...(shopData as any),
+        name: formData.shopName,
+        shopName: formData.shopName,
         ownerName: formData.ownerName,
         phone: formData.phone,
         address: formData.address,
@@ -756,6 +790,7 @@ export default function Settings() {
       const shop = localStorage.getItem('auth_shop');
 
       localStorage.clear();
+      clearLegacyUnscopedCaches();
 
       if (token) localStorage.setItem('auth_token', token);
       if (user) localStorage.setItem('auth_user', user);
@@ -852,16 +887,14 @@ export default function Settings() {
                         if (window.confirm('Do you want to disable GST billing? This will hide GST tax fields during product entry.')) {
                           setGstEnabled(false);
                           setFormData(prev => ({ ...prev, gstNumber: '' }));
-                          try {
-                            localStorage.setItem('shop_gst_enabled', 'false');
-                            const rawShop = localStorage.getItem('auth_shop');
-                            if (rawShop) {
-                              const parsed = JSON.parse(rawShop);
-                              parsed.gstNumber = null;
-                              parsed.settings = { ...(parsed.settings || {}), gstEnabled: false, taxEnabled: false };
-                              localStorage.setItem('auth_shop', JSON.stringify(parsed));
-                            }
-                          } catch {}
+                          setShopJson('shop_gst_enabled', false, shopData?.shopId);
+                          if (shopData) {
+                            updateShopData({
+                              ...(shopData as any),
+                              gstNumber: null,
+                              settings: { ...((shopData as any).settings || {}), gstEnabled: false, taxEnabled: false }
+                            });
+                          }
                         }
                       }}
                       className="border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700 text-xs font-semibold h-9 px-3 gap-1.5"
@@ -875,15 +908,13 @@ export default function Settings() {
                       size="sm"
                       onClick={() => {
                         setGstEnabled(true);
-                        try {
-                          localStorage.setItem('shop_gst_enabled', 'true');
-                          const rawShop = localStorage.getItem('auth_shop');
-                          if (rawShop) {
-                            const parsed = JSON.parse(rawShop);
-                            parsed.settings = { ...(parsed.settings || {}), gstEnabled: true, taxEnabled: true };
-                            localStorage.setItem('auth_shop', JSON.stringify(parsed));
-                          }
-                        } catch {}
+                        setShopJson('shop_gst_enabled', true, shopData?.shopId);
+                        if (shopData) {
+                          updateShopData({
+                            ...(shopData as any),
+                            settings: { ...((shopData as any).settings || {}), gstEnabled: true, taxEnabled: true }
+                          });
+                        }
                       }}
                       className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold h-9 px-3 gap-1.5"
                     >

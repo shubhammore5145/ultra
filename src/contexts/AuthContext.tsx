@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api } from '../lib/api';
+import { api, invalidateProductsCache } from '../lib/api';
 import { auth, signOut } from '../lib/firebase';
+import { saveGreenApiConfig } from '../lib/greenApi';
+import { clearLegacyUnscopedCaches } from '../lib/shopStorage';
 import type { UserData, Shop } from '../types';
 
 interface AuthContextType {
@@ -9,6 +11,7 @@ interface AuthContextType {
   shopData: Shop | null;
   loading: boolean;
   login: (token: string, user: UserData, shop?: Shop) => void;
+  updateShopData: (updatedShop: Shop) => void;
   logout: () => void;
 }
 
@@ -18,6 +21,7 @@ const AuthContext = createContext<AuthContextType>({
   shopData: null,
   loading: true,
   login: () => {},
+  updateShopData: () => {},
   logout: () => {},
 });
 
@@ -61,15 +65,46 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     } as any;
   };
 
+  const syncShopSideCaches = (shop: Shop | null) => {
+    if (!shop?.shopId) return;
+    const ga = (shop as any)?.settings?.greenApi;
+    if (ga && typeof ga === 'object') {
+      saveGreenApiConfig(
+        {
+          idInstance: ga.idInstance || '',
+          apiTokenInstance: ga.apiTokenInstance || '',
+          apiUrl: ga.apiUrl || 'https://api.green-api.com',
+          enabled: Boolean(ga.enabled)
+        },
+        shop.shopId
+      );
+    }
+  };
+
+  const updateShopData = (updatedShop: Shop) => {
+    if (!updatedShop?.shopId) return;
+    setShopData(updatedShop);
+    try {
+      localStorage.setItem('auth_shop', JSON.stringify(updatedShop));
+    } catch {}
+    syncShopSideCaches(updatedShop);
+  };
+
   const login = (token: string, u: UserData, s?: Shop) => {
+    const resolvedShop = resolveShop(u, s);
+    if (shopData?.shopId && resolvedShop?.shopId && shopData.shopId !== resolvedShop.shopId) {
+      invalidateProductsCache();
+      clearLegacyUnscopedCaches();
+    }
+    clearLegacyUnscopedCaches();
     localStorage.setItem('auth_token', token);
     localStorage.setItem('auth_user', JSON.stringify(u));
     setUser(u);
     setUserData(u);
-    const resolvedShop = resolveShop(u, s);
     if (resolvedShop) {
       setShopData(resolvedShop);
       localStorage.setItem('auth_shop', JSON.stringify(resolvedShop));
+      syncShopSideCaches(resolvedShop);
     }
   };
 
@@ -77,6 +112,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     localStorage.removeItem('auth_token');
     localStorage.removeItem('auth_user');
     localStorage.removeItem('auth_shop');
+    invalidateProductsCache();
+    clearLegacyUnscopedCaches();
     try {
       signOut(auth);
     } catch (_e) {}
@@ -87,6 +124,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   useEffect(() => {
     const initAuth = async () => {
+      clearLegacyUnscopedCaches();
       const token = localStorage.getItem('auth_token');
       if (token) {
         try {
@@ -99,6 +137,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             if (resolvedShop) {
               setShopData(resolvedShop);
               localStorage.setItem('auth_shop', JSON.stringify(resolvedShop));
+              syncShopSideCaches(resolvedShop);
             }
           }
         } catch (error: any) {
@@ -129,7 +168,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   }
 
   return (
-    <AuthContext.Provider value={{ user, userData, shopData, loading, login, logout }}>
+    <AuthContext.Provider value={{ user, userData, shopData, loading, login, updateShopData, logout }}>
       {children}
     </AuthContext.Provider>
   );

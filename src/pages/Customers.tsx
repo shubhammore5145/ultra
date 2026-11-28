@@ -9,6 +9,7 @@ import {
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { compressImage } from '../lib/imageCompressor';
+import { sendOrFallbackWhatsApp } from '../lib/whatsappDispatch';
 import type { Customer, Transaction } from '../types';
 
 export default function Customers() {
@@ -127,12 +128,20 @@ export default function Customers() {
     }
   };
 
-  const handleWhatsAppReminder = (customer: Customer) => {
+  const handleWhatsAppReminder = async (customer: Customer) => {
     if (!shopData) return;
     const text = `Hello ${customer.name},\n\nThis is a gentle reminder from *${shopData.shopName || shopData.name || 'our shop'}*. Your pending Udhar balance is *₹${Number(customer.balance || 0).toFixed(2)}*.\n\nPlease clear the balance at your earliest convenience. Thank you!`;
-    const encodedText = encodeURIComponent(text);
-    const url = `https://wa.me/91${customer.phone}?text=${encodedText}`;
-    window.open(url, '_blank');
+    const res = await sendOrFallbackWhatsApp({
+      phone: customer.phone,
+      message: text,
+      shopId: shopData.shopId,
+      openFallback: true
+    });
+    if (res.method === 'auto' && res.success) {
+      alert(`✅ WhatsApp payment reminder sent to ${customer.name}!`);
+    } else if (res.method === 'invalid') {
+      alert(res.error || 'Customer mobile number is not available.');
+    }
   };
 
   const handleViewHistory = async (customer: Customer) => {

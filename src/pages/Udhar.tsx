@@ -10,6 +10,7 @@ import {
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { usePlan } from '../contexts/PlanContext';
+import { sendOrFallbackWhatsApp, tryAutoSendWhatsAppSilently } from '../lib/whatsappDispatch';
 import type { Customer } from '../types';
 
 interface LedgerEntry {
@@ -88,13 +89,34 @@ export default function Udhar() {
         type: transactionType,
         notes: notes || (transactionType === 'credit' ? 'Gave Udhar' : 'Received Payment')
       });
-      
+
+      const prevBal = Number(selectedCustomer.balance || 0);
+      const updatedBal = transactionType === 'payment' ? prevBal - numAmount : prevBal + numAmount;
+      const shopName = shopData?.shopName || shopData?.name || 'Our Store';
+      const waMsg = transactionType === 'payment'
+        ? `🙏 *Payment Received - ${shopName}*\n\nHello ${selectedCustomer.name},\nWe have received your payment of *₹${numAmount.toFixed(2)}*.\nUpdated Udhar Balance: *₹${Math.max(0, updatedBal).toFixed(2)}*\n\nThank you! 💐`
+        : `📝 *Udhar Entry Recorded - ${shopName}*\n\nHello ${selectedCustomer.name},\n*₹${numAmount.toFixed(2)}* has been added to your Udhar account.\nTotal Outstanding Balance: *₹${updatedBal.toFixed(2)}*\n\nThank you! 🙏`;
+
+      let waAutoSent = false;
+      if (selectedCustomer.phone) {
+        const waRes = await tryAutoSendWhatsAppSilently({
+          phone: selectedCustomer.phone,
+          message: waMsg,
+          shopId: shopData.shopId
+        });
+        waAutoSent = waRes.method === 'auto' && waRes.success;
+      }
+
       await fetchCustomers();
 
       setAmount('');
       setNotes('');
       setSelectedCustomer(null);
-      alert('Transaction recorded successfully!');
+      alert(
+        waAutoSent
+          ? 'Transaction recorded & WhatsApp confirmation sent automatically! ✅'
+          : 'Transaction recorded successfully!'
+      );
     } catch (error) {
       console.error('Error processing transaction:', error);
       alert('Failed to process transaction.');
@@ -123,25 +145,21 @@ export default function Udhar() {
       alert('Customer mobile number is not available.');
       return;
     }
-    const cleanPh = customer.phone.replace(/\D/g, '').slice(-10);
     const shopName = shopData?.shopName || shopData?.name || 'Our Store';
     const text = `🙏 *Hello ${customer.name},*\n\nThis is a gentle reminder from *${shopName}*:\nYour outstanding balance is: *₹${Number(customer.balance || 0).toFixed(2)}*.\n\nPlease clear the balance at your earliest convenience. Feel free to contact us for any queries.\n\nThank you! 💐`;
 
-    // Try direct WhatsApp Bot sending first
-    try {
-      const statusRes = await api.whatsapp.status();
-      if (statusRes.status === 'CONNECTED' || statusRes.status === 'AUTHENTICATED') {
-        await api.whatsapp.send(cleanPh, text);
-        alert(`✅ WhatsApp payment reminder sent to ${customer.name}!`);
-        return;
-      }
-    } catch (e) {
-      console.warn('Bot not available, falling back to manual wa.me');
-    }
+    const res = await sendOrFallbackWhatsApp({
+      phone: customer.phone,
+      message: text,
+      shopId: shopData?.shopId,
+      openFallback: true
+    });
 
-    // Fallback to wa.me
-    const encoded = encodeURIComponent(text);
-    window.open(`https://wa.me/91${cleanPh}?text=${encoded}`, '_blank');
+    if (res.method === 'auto' && res.success) {
+      alert(`✅ WhatsApp payment reminder sent to ${customer.name}!`);
+    } else if (res.method === 'invalid') {
+      alert(res.error || 'Customer mobile number is invalid.');
+    }
   };
 
   const pendingCustomers = customers.filter(c => Number(c.balance || 0) > 0);
@@ -151,7 +169,7 @@ export default function Udhar() {
     setShowBulkModal(true);
     setBulkStatus(null);
     try {
-      const res = await api.whatsapp.status();
+      const res = await api.whatsapp.status(shopData?.shopId);
       setBotConnected(res.status === 'CONNECTED' || res.status === 'AUTHENTICATED');
     } catch (e) {
       setBotConnected(false);
@@ -165,7 +183,7 @@ export default function Udhar() {
 
     try {
       const shopName = shopData?.shopName || shopData?.name || 'Our Store';
-      const res = await api.whatsapp.sendBulkReminder(pendingCustomers, shopName);
+      const res = await api.whatsapp.sendBulkReminder(pendingCustomers, shopName, shopData?.shopId);
       if (res.results) {
         setBulkStatus({
           sent: res.results.sent,
@@ -650,7 +668,7 @@ Thank you! 💐`}
                   </div>
                   {bulkStatus.failed > 0 && (
                     <p className="text-amber-700 dark:text-amber-300 font-semibold">
-                      ⚠️ Could not send to {bulkStatus.failed} customer(s) due to missing phone number.
+                      ⚠️ Could not send to {bulkStatus.failed} customer(s) (missing/invalid phone or delivery error).
                     </p>
                   )}
                   {bulkStatus.error && (

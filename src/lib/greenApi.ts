@@ -9,6 +9,8 @@
  * - Verification / Alert messages
  */
 
+import { getShopJson, setShopJson, resolveActiveShopId } from './shopStorage';
+
 export interface GreenApiConfig {
   idInstance: string;
   apiTokenInstance: string;
@@ -42,40 +44,58 @@ export function formatGreenApiChatId(phone: string): string {
 }
 
 /**
- * Retrieve Green API configuration from localStorage or shop settings
+ * Retrieve Green API configuration strictly scoped to the active shopId.
+ * Prefers server-synced shop.settings.greenApi when present and never reads another store's config.
  */
-export function getGreenApiConfig(): GreenApiConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        idInstance: (parsed.idInstance || '').trim(),
-        apiTokenInstance: (parsed.apiTokenInstance || '').trim(),
-        apiUrl: (parsed.apiUrl || DEFAULT_API_URL).trim(),
-        enabled: Boolean(parsed.enabled)
-      };
-    }
-  } catch (err) {
-    console.error('Error reading green_api_config from localStorage:', err);
+export function getGreenApiConfig(explicitShopId?: string): GreenApiConfig {
+  const sid = resolveActiveShopId(explicitShopId);
+  if (!sid) {
+    return {
+      idInstance: '',
+      apiTokenInstance: '',
+      apiUrl: DEFAULT_API_URL,
+      enabled: false
+    };
   }
 
-  // Also check if stored inside shop settings
+  let fromAuthShop: GreenApiConfig | null = null;
   try {
     const authShop = localStorage.getItem('auth_shop');
     if (authShop) {
       const shop = JSON.parse(authShop);
-      if (shop?.settings?.greenApi) {
+      if (shop?.shopId === sid && shop?.settings?.greenApi) {
         const ga = shop.settings.greenApi;
-        return {
-          idInstance: (ga.idInstance || '').trim(),
-          apiTokenInstance: (ga.apiTokenInstance || '').trim(),
-          apiUrl: (ga.apiUrl || DEFAULT_API_URL).trim(),
+        fromAuthShop = {
+          idInstance: String(ga.idInstance || '').trim(),
+          apiTokenInstance: String(ga.apiTokenInstance || '').trim(),
+          apiUrl: String(ga.apiUrl || DEFAULT_API_URL).trim(),
           enabled: Boolean(ga.enabled)
         };
       }
     }
   } catch {}
+
+  const scopedLocal = getShopJson<Partial<GreenApiConfig> | null>(STORAGE_KEY, null, sid);
+  if (scopedLocal && (scopedLocal.idInstance || scopedLocal.apiTokenInstance || fromAuthShop)) {
+    if (fromAuthShop && (fromAuthShop.idInstance || fromAuthShop.apiTokenInstance)) {
+      return {
+        idInstance: fromAuthShop.idInstance || String(scopedLocal.idInstance || '').trim(),
+        apiTokenInstance: fromAuthShop.apiTokenInstance || String(scopedLocal.apiTokenInstance || '').trim(),
+        apiUrl: fromAuthShop.apiUrl || String(scopedLocal.apiUrl || DEFAULT_API_URL).trim(),
+        enabled: fromAuthShop.enabled
+      };
+    }
+    return {
+      idInstance: String(scopedLocal.idInstance || '').trim(),
+      apiTokenInstance: String(scopedLocal.apiTokenInstance || '').trim(),
+      apiUrl: String(scopedLocal.apiUrl || DEFAULT_API_URL).trim(),
+      enabled: Boolean(scopedLocal.enabled)
+    };
+  }
+
+  if (fromAuthShop) {
+    return fromAuthShop;
+  }
 
   return {
     idInstance: '',
@@ -86,10 +106,11 @@ export function getGreenApiConfig(): GreenApiConfig {
 }
 
 /**
- * Save Green API configuration to localStorage
+ * Save Green API configuration strictly scoped to the active shopId.
  */
-export function saveGreenApiConfig(config: Partial<GreenApiConfig>): GreenApiConfig {
-  const current = getGreenApiConfig();
+export function saveGreenApiConfig(config: Partial<GreenApiConfig>, explicitShopId?: string): GreenApiConfig {
+  const sid = resolveActiveShopId(explicitShopId);
+  const current = getGreenApiConfig(sid || undefined);
   const updated: GreenApiConfig = {
     ...current,
     ...config,
@@ -99,11 +120,13 @@ export function saveGreenApiConfig(config: Partial<GreenApiConfig>): GreenApiCon
     enabled: config.enabled !== undefined ? Boolean(config.enabled) : current.enabled
   };
 
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-  } catch (err) {
-    console.error('Failed to save green_api_config to localStorage:', err);
+  if (sid) {
+    setShopJson(STORAGE_KEY, updated, sid);
   }
+  try {
+    // Clean legacy unscoped key so it cannot bleed across stores
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {}
 
   return updated;
 }

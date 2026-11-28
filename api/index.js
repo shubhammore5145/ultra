@@ -4,11 +4,11 @@ import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
 const pool = require('../backend/db.js');
-const { requireAuth } = require('../backend/middleware/auth.js');
 const authRoutes = require('../backend/routes/auth.js');
 const apiRoutes = require('../backend/routes/api.js');
 const superAdminRoutes = require('../backend/routes/superadmin.js');
 const notificationsRoutes = require('../backend/routes/notifications.js');
+const { router: whatsappRoutes } = require('../backend/routes/whatsapp.js');
 
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
@@ -39,19 +39,13 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-app.get('/api/whatsapp/status', requireAuth, (req, res) => {
-  res.json({
-    status: 'cloud_ready',
-    platform: 'vercel',
-    message: 'WhatsApp automated billing active.'
-  });
-});
-
+app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/superadmin', superAdminRoutes);
 app.use('/api/notifications', notificationsRoutes);
 app.use('/api', apiRoutes);
 
+app.use('/whatsapp', whatsappRoutes);
 app.use('/auth', authRoutes);
 app.use('/superadmin', superAdminRoutes);
 app.use('/notifications', notificationsRoutes);

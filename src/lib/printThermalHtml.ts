@@ -1,17 +1,13 @@
 import type { SalesReturn } from '../types';
+import { getShopJson } from './shopStorage';
 
 /**
  * Resolves the shop's configured thermal paper width ('80mm' | '58mm').
  */
 export function getConfiguredPaperSize(shopData?: any): '58mm' | '80mm' {
-  try {
-    const raw = localStorage.getItem('hardware_settings');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed?.paperSize === '58mm') return '58mm';
-      if (parsed?.paperSize === '80mm') return '80mm';
-    }
-  } catch {}
+  const parsed = getShopJson<any>('hardware_settings', null, shopData?.shopId);
+  if (parsed?.paperSize === '58mm') return '58mm';
+  if (parsed?.paperSize === '80mm') return '80mm';
   if (shopData?.settings?.paperSize === '58mm' || shopData?.receiptPaperSize === '58mm') {
     return '58mm';
   }

@@ -9,7 +9,9 @@ import {
 import { api } from '../lib/api';
 import { getBillItemsReturnStatus, getBillReturnSummary } from '../lib/salesReturnUtils';
 import { printHtmlThermal } from '../lib/printThermalHtml';
+import { getShopJson, resolveShopGstEnabled } from '../lib/shopStorage';
 import { formatWhatsAppBillText } from '../lib/whatsappBillText';
+import { sendOrFallbackWhatsApp } from '../lib/whatsappDispatch';
 import { useAuth } from '../contexts/AuthContext';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -269,34 +271,18 @@ export default function BillStore() {
     const shopName = shopData?.shopName || shopData?.name || 'Kirana Store';
     const shopAddr = shopData?.address || '';
     const shopPh = shopData?.phone || '';
-    const isGstActive = (() => {
-      try {
-        const explicitFlag = localStorage.getItem('shop_gst_enabled');
-        if (explicitFlag !== null) return JSON.parse(explicitFlag) === true;
-        const rawShop = localStorage.getItem('auth_shop');
-        if (rawShop) {
-          const parsed = JSON.parse(rawShop);
-          if (parsed.settings && typeof parsed.settings.gstEnabled === 'boolean') return parsed.settings.gstEnabled;
-        }
-      } catch {}
-      if ((shopData as any)?.settings && typeof (shopData as any).settings.gstEnabled === 'boolean') return (shopData as any).settings.gstEnabled;
-      return Boolean(shopData?.gstNumber && shopData.gstNumber.trim().length > 0);
-    })();
+    const isGstActive = resolveShopGstEnabled(shopData);
     const shopGst = isGstActive ? (shopData?.gstNumber || '') : '';
     const billShortId = String(bill.id || '').slice(-8).toUpperCase();
     const barcodeValue = String(bill.id || '').slice(-12).toUpperCase();
     const billDate = bill.createdAt ? new Date(bill.createdAt) : new Date();
 
+    const parsedHw = getShopJson<any>('hardware_settings', null, shopData?.shopId);
     let paperSpec: '58mm' | '80mm' = '80mm';
-    try {
-      const hwRaw = localStorage.getItem('hardware_settings');
-      if (hwRaw) {
-        const parsedHw = JSON.parse(hwRaw);
-        if (parsedHw?.paperSize === '58mm') paperSpec = '58mm';
-      } else if ((shopData as any)?.settings?.paperSize === '58mm' || (shopData as any)?.receiptPaperSize === '58mm') {
-        paperSpec = '58mm';
-      }
-    } catch {}
+    if (parsedHw?.paperSize === '58mm') paperSpec = '58mm';
+    else if ((shopData as any)?.settings?.paperSize === '58mm' || (shopData as any)?.receiptPaperSize === '58mm') {
+      paperSpec = '58mm';
+    }
     const printableWidth = paperSpec === '58mm' ? '58mm' : '80mm';
     const barcodeMaxWidth = '96%';
 
@@ -444,8 +430,8 @@ export default function BillStore() {
     `);
   };
 
-  // WhatsApp Sender
-  const sendWhatsAppReceipt = (bill: Transaction) => {
+  // WhatsApp Sender (Automatic bot / Green API first, manual wa.me fallback)
+  const sendWhatsAppReceipt = async (bill: Transaction) => {
     const cust = getBillCustomer(bill);
     let targetPhone = cust.phone;
     if (!targetPhone || targetPhone.length < 10) {
@@ -473,7 +459,16 @@ export default function BillStore() {
       paymentMethod: bill.paymentMethod || 'Cash'
     });
 
-    window.open(`https://wa.me/91${targetPhone}?text=${encodeURIComponent(msg)}`, '_blank');
+    const res = await sendOrFallbackWhatsApp({
+      phone: targetPhone,
+      message: msg,
+      shopId: shopData?.shopId,
+      billNo: bill.id.slice(0, 8),
+      openFallback: true
+    });
+    if (res.method === 'auto' && res.success) {
+      alert(`✅ WhatsApp bill sent automatically to +91 ${res.phone}!`);
+    }
   };
 
   return (

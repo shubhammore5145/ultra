@@ -34,8 +34,9 @@ import { useAuth } from '../contexts/AuthContext';
 import type { Product } from '../types';
 import { CameraScanner } from '../components/CameraScanner';
 import { compressImage } from '../lib/imageCompressor';
-import { INDIAN_FMCG_CATALOG, searchFMCGCatalog, findFMCGByBarcode } from '../lib/fmcgCatalog';
+import { searchFMCGCatalog, findFMCGByBarcode } from '../lib/fmcgCatalog';
 import type { FMCGTemplate } from '../lib/fmcgCatalog';
+import { getShopJson, setShopJson, resolveShopGstEnabled } from '../lib/shopStorage';
 
 export default function ProductForm() {
   const { id } = useParams();
@@ -43,26 +44,8 @@ export default function ProductForm() {
   const { shopData } = useAuth();
   const isEditing = !!id;
 
-  // Check if GST is enabled for this shop (if false, GST fields and options are completely hidden)
-  const isGstEnabled = useMemo(() => {
-    try {
-      const explicitFlag = localStorage.getItem('shop_gst_enabled');
-      if (explicitFlag !== null) {
-        return JSON.parse(explicitFlag) === true;
-      }
-      const rawShop = localStorage.getItem('auth_shop');
-      if (rawShop) {
-        const parsed = JSON.parse(rawShop);
-        if (parsed.settings && typeof parsed.settings.gstEnabled === 'boolean') {
-          return parsed.settings.gstEnabled;
-        }
-      }
-    } catch {}
-    if ((shopData as any)?.settings && typeof (shopData as any).settings.gstEnabled === 'boolean') {
-      return (shopData as any).settings.gstEnabled;
-    }
-    return Boolean(shopData?.gstNumber && shopData.gstNumber.trim().length > 0);
-  }, [shopData]);
+  // Check if GST is enabled strictly for this shop (if false, GST fields and options are completely hidden)
+  const isGstEnabled = useMemo(() => resolveShopGstEnabled(shopData), [shopData]);
   
   const [loading, setLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(isEditing);
@@ -89,12 +72,8 @@ export default function ProductForm() {
   ];
 
   const [customCategories, setCustomCategories] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('martgpt_custom_categories');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
+    const saved = getShopJson<string[]>('martgpt_custom_categories', [], shopData?.shopId);
+    return Array.isArray(saved) ? saved : [];
   });
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [newCategoryInput, setNewCategoryInput] = useState('');
@@ -212,7 +191,7 @@ export default function ProductForm() {
           if (fromProducts.size > 0) {
             setCustomCategories(prev => {
               const combined = Array.from(new Set([...prev, ...fromProducts]));
-              try { localStorage.setItem('martgpt_custom_categories', JSON.stringify(combined)); } catch {}
+              setShopJson('martgpt_custom_categories', combined, shopData?.shopId);
               return combined;
             });
           }
@@ -234,9 +213,7 @@ export default function ProductForm() {
     if (!existsInDefault) {
       const updated = Array.from(new Set([...customCategories, targetName]));
       setCustomCategories(updated);
-      try {
-        localStorage.setItem('martgpt_custom_categories', JSON.stringify(updated));
-      } catch {}
+      setShopJson('martgpt_custom_categories', updated, shopData?.shopId);
     }
 
     setFormData(prev => ({ ...prev, category: matchedName }));
@@ -251,9 +228,7 @@ export default function ProductForm() {
   const handleDeleteCustomCategory = (catToDelete: string) => {
     const updated = customCategories.filter(c => c !== catToDelete);
     setCustomCategories(updated);
-    try {
-      localStorage.setItem('martgpt_custom_categories', JSON.stringify(updated));
-    } catch {}
+    setShopJson('martgpt_custom_categories', updated, shopData?.shopId);
     if (formData.category === catToDelete) {
       setFormData(prev => ({ ...prev, category: '' }));
     }

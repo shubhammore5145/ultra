@@ -21,6 +21,7 @@ import { api } from '../lib/api';
 import { printReceiptElementThermal, getConfiguredPaperSize } from '../lib/printThermalHtml';
 import { getBillReturnSummary } from '../lib/salesReturnUtils';
 import { useAuth } from '../contexts/AuthContext';
+import { getShopJson, setShopJson } from '../lib/shopStorage';
 import { usePlan } from '../contexts/PlanContext';
 import type { Product, Transaction, Expense, Customer, SalesReturn } from '../types';
 
@@ -57,7 +58,8 @@ export default function Dashboard() {
   // Cash Register Day-Close Settlement State
   const [showSettlementModal, setShowSettlementModal] = useState(false);
   const [openingFloat, setOpeningFloat] = useState(() => {
-    return localStorage.getItem('pos_opening_cash') || '0';
+    const val = getShopJson<string | number>('pos_opening_cash', '0', shopData?.shopId);
+    return String(val ?? '0');
   });
   const [countedCash, setCountedCash] = useState('');
   const [settlementNotes, setSettlementNotes] = useState('');
@@ -215,9 +217,9 @@ export default function Dashboard() {
 
   // Trigger Nightly Summary WhatsApp to Owner
   const handleSendNightlySummary = async () => {
-    const phone = shopData?.phone;
-    if (!phone) {
-      alert('Please enter your shop phone number in Settings first.');
+    const phone = ((shopData as any)?.settings?.whatsappSummaryPhone || shopData?.phone || '').replace(/\D/g, '').slice(-10);
+    if (phone.length !== 10) {
+      alert('Please enter your 10-digit shop / owner WhatsApp number in Settings first.');
       return;
     }
     setSendingSummary(true);
@@ -1435,10 +1437,10 @@ export default function Dashboard() {
                       }
 
                       try {
-                        const history = JSON.parse(localStorage.getItem('pos_day_settlements') || '[]');
+                        const history = getShopJson<any[]>('pos_day_settlements', [], shopData?.shopId);
                         history.unshift(record);
-                        localStorage.setItem('pos_day_settlements', JSON.stringify(history.slice(0, 50)));
-                        localStorage.setItem('pos_opening_cash', openingFloat);
+                        setShopJson('pos_day_settlements', history.slice(0, 50), shopData?.shopId);
+                        setShopJson('pos_opening_cash', openingFloat, shopData?.shopId);
                         alert('Day Close & Register Settlement saved! ✅');
                         setShowSettlementModal(false);
                       } catch (e) {

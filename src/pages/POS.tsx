@@ -22,6 +22,7 @@ import { printReceiptElementThermal, getConfiguredPaperSize, printReturnVoucherT
 import { POSShiftCloseModal } from '../components/pos/POSShiftCloseModal';
 import { POSSalesReturnModal } from '../components/pos/POSSalesReturnModal';
 import { saveReceiptOffline, cacheProductsOffline, getCachedProductsOffline, pruneOldReceipts } from '../lib/storage';
+import { getShopJson, setShopJson, resolveShopGstEnabled } from '../lib/shopStorage';
 import { formatWhatsAppBillText } from '../lib/whatsappBillText';
 import JsBarcode from 'jsbarcode';
 
@@ -67,35 +68,13 @@ const cleanPhone = (val: string) => {
 export default function POS() {
   const { shopData } = useAuth();
 
-  // Check if GST is active for this shop
-  const isGstActive = useMemo(() => {
-    try {
-      const explicitFlag = localStorage.getItem('shop_gst_enabled');
-      if (explicitFlag !== null) {
-        return JSON.parse(explicitFlag) === true;
-      }
-      const rawShop = localStorage.getItem('auth_shop');
-      if (rawShop) {
-        const parsed = JSON.parse(rawShop);
-        if (parsed.settings && typeof parsed.settings.gstEnabled === 'boolean') {
-          return parsed.settings.gstEnabled;
-        }
-      }
-    } catch {}
-    if ((shopData as any)?.settings && typeof (shopData as any).settings.gstEnabled === 'boolean') {
-      return (shopData as any).settings.gstEnabled;
-    }
-    return Boolean(shopData?.gstNumber && shopData.gstNumber.trim().length > 0);
-  }, [shopData]);
+  // Check if GST is active strictly for this shop
+  const isGstActive = useMemo(() => resolveShopGstEnabled(shopData), [shopData]);
 
   const { canAccess, requireFeature } = usePlan();
   const [products, setProducts] = useState<Product[]>(() => {
-    try {
-      const cached = localStorage.getItem('pos_products_cache');
-      return cached ? JSON.parse(cached) : [];
-    } catch {
-      return [];
-    }
+    const cached = getShopJson<Product[]>('pos_products_cache', [], shopData?.shopId);
+    return Array.isArray(cached) ? cached : [];
   });
   const [loading, setLoading] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState(false);
@@ -104,12 +83,8 @@ export default function POS() {
   
   // Customer Selection & Auto-suggest State
   const [customers, setCustomers] = useState<Customer[]>(() => {
-    try {
-      const cached = localStorage.getItem('pos_customers_cache');
-      return cached ? JSON.parse(cached) : [];
-    } catch {
-      return [];
-    }
+    const cached = getShopJson<Customer[]>('pos_customers_cache', [], shopData?.shopId);
+    return Array.isArray(cached) ? cached : [];
   });
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -127,15 +102,15 @@ export default function POS() {
   const [whatsappStatusBanner, setWhatsappStatusBanner] = useState<{
     type: 'loading' | 'success' | 'error';
     message: string;
+    waFallbackUrl?: string;
   } | null>(null);
   const [floatingNotification, setFloatingNotification] = useState('');
   const [liveWaStatus, setLiveWaStatus] = useState<string>('DISCONNECTED');
-  const [pendingWhatsApp, setPendingWhatsApp] = useState<{
-    txId: string;
-    phone: string;
-    text: string;
-    countdown: number;
-  } | null>(null);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => { isMountedRef.current = false; };
+  }, []);
 
 
 
@@ -182,14 +157,7 @@ export default function POS() {
   // Track pending print transaction ID so React commits DOM + SVG barcode before printing
   const pendingPrintTxRef = useRef<string | null>(null);
 
-  const [lastBill, setLastBill] = useState<any>(() => {
-    try {
-      const saved = localStorage.getItem('pos_last_bill');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [lastBill, setLastBill] = useState<any>(() => getShopJson<any>('pos_last_bill', null, shopData?.shopId));
 
   // Camera Scanner State
   const [showScanner, setShowScanner] = useState(false);
@@ -277,35 +245,47 @@ export default function POS() {
   };
 
   const dispatchWhatsAppBill = async (phone: string, text: string, txId: string, retryCount = 0) => {
-    setWhatsappStatusBanner({
-      type: 'loading',
-      message: retryCount > 0 
-        ? `Retrying WhatsApp bill (attempt ${retryCount + 1})...` 
-        : `Sending WhatsApp bill to +91 ${phone}...`
-    });
+    const cleanPh = phone.replace(/[^0-9]/g, '').slice(-10);
+    if (cleanPh.length !== 10) return;
+
+    if (isMountedRef.current) {
+      setWhatsappStatusBanner({
+        type: 'loading',
+        message: retryCount > 0
+          ? `Retrying WhatsApp bill (attempt ${retryCount + 1})...`
+          : `Sending WhatsApp bill to +91 ${cleanPh}...`
+      });
+    }
 
     try {
-      await api.whatsapp.sendBill(phone, text, txId.slice(0, 8), shopData?.shopId);
-      const successMsg = `WhatsApp bill sent to +91 ${phone}! ✅`;
-      setWhatsappStatusBanner({
-        type: 'success',
-        message: successMsg
-      });
-      setFloatingNotification(successMsg);
-      setTimeout(() => setFloatingNotification(''), 7000);
-      setTimeout(() => setWhatsappStatusBanner(null), 6000);
+      await api.whatsapp.sendBill(cleanPh, text, txId.slice(0, 8), shopData?.shopId);
+      const successMsg = `WhatsApp bill sent to +91 ${cleanPh}! ✅`;
+      if (isMountedRef.current) {
+        setWhatsappStatusBanner({
+          type: 'success',
+          message: successMsg
+        });
+        setFloatingNotification(successMsg);
+        setTimeout(() => {
+          if (isMountedRef.current) setFloatingNotification('');
+        }, 7000);
+        setTimeout(() => {
+          if (isMountedRef.current) setWhatsappStatusBanner(null);
+        }, 6000);
+      }
     } catch (err: any) {
-      console.warn('WhatsApp bot send error, opening direct wa.me link:', err?.message);
-      setWhatsappStatusBanner({
-        type: 'error',
-        message: `⚠️ Bot offline - opening direct WhatsApp...`
-      });
-      setTimeout(() => setWhatsappStatusBanner(null), 5000);
-      try {
-        const cleanPh = phone.replace(/[^0-9]/g, '').slice(-10);
-        window.open(`https://wa.me/91${cleanPh}?text=${encodeURIComponent(text)}`, '_blank');
-      } catch (openErr) {
-        console.error('Failed to open wa.me link:', openErr);
+      const errReason = err?.message || 'WhatsApp bot is disconnected or disabled';
+      console.warn('WhatsApp auto-send error:', errReason);
+      const waFallbackUrl = `https://wa.me/91${cleanPh}?text=${encodeURIComponent(text)}`;
+      if (isMountedRef.current) {
+        setWhatsappStatusBanner({
+          type: 'error',
+          message: `WhatsApp auto-send failed (${errReason}).`,
+          waFallbackUrl
+        });
+        setTimeout(() => {
+          if (isMountedRef.current) setWhatsappStatusBanner(prev => (prev?.waFallbackUrl === waFallbackUrl ? null : prev));
+        }, 12000);
       }
     }
   };
@@ -325,50 +305,37 @@ export default function POS() {
     return () => clearInterval(interval);
   }, [shopData?.shopId]);
 
-  // WhatsApp countdown timer for auto-sending
+  // Reset shop-scoped local state whenever active shopId switches so another shop's cache never flashes
   useEffect(() => {
-    if (!pendingWhatsApp) return;
-
-    if (pendingWhatsApp.countdown <= 0) {
-      const { phone, text, txId } = pendingWhatsApp;
-      setPendingWhatsApp(null);
-      dispatchWhatsAppBill(phone, text, txId);
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      setPendingWhatsApp(prev => prev ? { ...prev, countdown: prev.countdown - 1 } : null);
-    }, 1000);
-
-    return () => clearTimeout(timer);
-  }, [pendingWhatsApp]);
-
+    const scopedLast = getShopJson<any>('pos_last_bill', null, shopData?.shopId);
+    setLastBill(scopedLast);
+    const scopedCusts = getShopJson<Customer[]>('pos_customers_cache', [], shopData?.shopId);
+    setCustomers(Array.isArray(scopedCusts) ? scopedCusts : []);
+    const scopedProds = getShopJson<Product[]>('pos_products_cache', [], shopData?.shopId);
+    setProducts(Array.isArray(scopedProds) ? scopedProds : []);
+  }, [shopData?.shopId]);
 
   // Fetch live products for fast POS search
   useEffect(() => {
     let isMounted = true;
-    
+    const activeSid = shopData?.shopId;
+    if (!activeSid) return;
+
     // Prune stale receipts older than 30 days to keep device memory clean
     pruneOldReceipts(30).catch(() => {});
 
-    // Fast initial load from IndexedDB cache if memory is empty
-    if (products.length === 0) {
-      getCachedProductsOffline().then(cached => {
-        if (isMounted && Array.isArray(cached) && cached.length > 0) {
-          setProducts(prev => prev.length === 0 ? cached : prev);
-        }
-      }).catch(() => {});
-    }
+    getCachedProductsOffline(activeSid).then(cached => {
+      if (isMounted && Array.isArray(cached) && cached.length > 0) {
+        setProducts(prev => prev.length === 0 ? cached : prev);
+      }
+    }).catch(() => {});
 
     const fetchProducts = async () => {
-      if (products.length === 0) setLoading(true);
       try {
         const prods = await api.products.list();
         if (Array.isArray(prods) && isMounted) {
-          if (prods.length > 0 || products.length === 0) {
-            setProducts(prods);
-            cacheProductsOffline(prods).catch(() => {});
-          }
+          setProducts(prods);
+          cacheProductsOffline(prods, activeSid).catch(() => {});
         }
       } catch (err) {
         console.error('Failed to load products in POS', err);
@@ -376,7 +343,7 @@ export default function POS() {
         if (isMounted) setLoading(false);
       }
     };
-    
+
     fetchProducts();
     return () => { isMounted = false; };
   }, [shopData?.shopId]);
@@ -384,16 +351,14 @@ export default function POS() {
   // Fetch live customers for fast POS autocomplete
   useEffect(() => {
     let isMounted = true;
+    const activeSid = shopData?.shopId;
+    if (!activeSid) return;
     const fetchCustomers = async () => {
       try {
         const custList = await api.customers.list();
         if (Array.isArray(custList) && isMounted) {
           setCustomers(custList);
-          try {
-            localStorage.setItem('pos_customers_cache', JSON.stringify(custList));
-          } catch (e) {
-            console.warn('Customer cache quota error', e);
-          }
+          setShopJson('pos_customers_cache', custList, activeSid);
         }
       } catch (err) {
         console.warn('Failed to load customers for POS auto-complete', err);
@@ -1132,7 +1097,7 @@ export default function POS() {
     setCheckoutLoading(true);
     try {
       let finalCustomerId = selectedCustomer?.id || null;
-      const phoneToSend = cleanPhone(customerPhone.trim());
+      const phoneToSend = cleanPhone(customerPhone.trim() || selectedCustomer?.phone || '');
       const nameToSend = customerName.trim() || selectedCustomer?.name || '';
 
       // 1. Check or Create Customer if phone is provided
@@ -1236,21 +1201,16 @@ export default function POS() {
         createdAt: new Date().toISOString()
       };
       setLastBill(billDataToSave);
-      try {
-        localStorage.setItem('pos_last_bill', JSON.stringify(billDataToSave));
-      } catch (e) {}
+      setShopJson('pos_last_bill', billDataToSave, shopData?.shopId);
 
       // Queue instant thermal auto-print once React commits #receipt-template + barcode SVG
       let shouldAutoPrint = true;
-      try {
-        const savedHw = localStorage.getItem('hardware_settings');
-        if (savedHw) {
-          const parsed = JSON.parse(savedHw);
-          if (parsed.autoPrintReceipt === false) shouldAutoPrint = false;
-        } else if ((shopData as any)?.settings?.autoPrintReceipt === false) {
-          shouldAutoPrint = false;
-        }
-      } catch {}
+      const savedHw = getShopJson<any>('hardware_settings', null, shopData?.shopId);
+      if (savedHw && savedHw.autoPrintReceipt === false) {
+        shouldAutoPrint = false;
+      } else if (!savedHw && (shopData as any)?.settings?.autoPrintReceipt === false) {
+        shouldAutoPrint = false;
+      }
 
       pendingPrintTxRef.current = shouldAutoPrint ? txId : null;
       setCheckoutResult(billDataToSave);
@@ -1265,22 +1225,23 @@ export default function POS() {
         playSoundboxAlert(total, paymentMethod);
       }
 
-      // Auto-send WhatsApp bill after configured delay if plan allows and customer phone is provided (10 digits)
-      const billDelay = ((shopData as any)?.settings?.billDelaySeconds ?? 5);
+      // Auto-send WhatsApp bill after configured delay if customer phone is provided (10 digits).
+      // Each bill schedules its own independent timer so rapid back-to-back checkouts never drop earlier bills.
+      const billDelay = Math.max(0, Number((shopData as any)?.settings?.billDelaySeconds ?? 5));
       if (canAccess('whatsapp_bills') && phoneToSend.length === 10) {
         const billMsg = buildWhatsAppBillText(txId, total, phoneToSend, [...cart], discountAmount, paymentMethod, nameToSend);
-        setPendingWhatsApp({
-          txId,
-          phone: phoneToSend,
-          text: billMsg,
-          countdown: billDelay
-        });
-        setWhatsappStatusBanner({
-          type: 'loading',
-          message: `Sending WhatsApp bill to +91 ${phoneToSend} in ${billDelay}s...`
-        });
+        if (billDelay === 0) {
+          dispatchWhatsAppBill(phoneToSend, billMsg, txId);
+        } else {
+          setWhatsappStatusBanner({
+            type: 'loading',
+            message: `Sending WhatsApp bill to +91 ${phoneToSend} in ${billDelay}s...`
+          });
+          setTimeout(() => {
+            dispatchWhatsAppBill(phoneToSend, billMsg, txId);
+          }, billDelay * 1000);
+        }
       } else {
-        setPendingWhatsApp(null);
         setWhatsappStatusBanner(null);
       }
 
@@ -1468,6 +1429,45 @@ export default function POS() {
           </div>
           <button onClick={() => setFloatingNotification('')} className="text-white/80 hover:text-white p-1">
             <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Live WhatsApp Dispatch Status / Fallback Banner */}
+      {whatsappStatusBanner && !floatingNotification && (
+        <div
+          className={`fixed bottom-5 right-5 z-[9998] max-w-md w-[92%] sm:w-auto px-4 py-3 rounded-2xl shadow-2xl border flex items-center gap-3 animate-in slide-in-from-bottom-4 duration-200 print:hidden ${
+            whatsappStatusBanner.type === 'error'
+              ? 'bg-amber-600 text-white border-amber-400'
+              : whatsappStatusBanner.type === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-400'
+              : 'bg-slate-900 text-white border-slate-700'
+          }`}
+        >
+          {whatsappStatusBanner.type === 'loading' ? (
+            <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+          ) : whatsappStatusBanner.type === 'error' ? (
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          )}
+          <div className="text-xs font-semibold flex-1">{whatsappStatusBanner.message}</div>
+          {whatsappStatusBanner.waFallbackUrl && (
+            <a
+              href={whatsappStatusBanner.waFallbackUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1 rounded-lg bg-white text-amber-800 font-bold text-[11px] hover:bg-amber-50 shrink-0"
+            >
+              Send Now
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => setWhatsappStatusBanner(null)}
+            className="text-white/80 hover:text-white p-0.5"
+          >
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
@@ -1820,6 +1820,11 @@ export default function POS() {
                 <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
                 <Smartphone className="w-3.5 h-3.5 text-green-600 dark:text-green-400" /> WhatsApp Active
               </span>
+            ) : liveWaStatus === 'DISABLED' ? (
+              <Link to="/settings" className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-400 hover:bg-amber-200 transition-colors shadow-2xs" title="WhatsApp is linked, but automatic checkout billing is turned OFF in Settings.">
+                <span className="w-2 h-2 rounded-full bg-amber-500" />
+                <Smartphone className="w-3.5 h-3.5 text-amber-600" /> Auto-Send OFF (Enable)
+              </Link>
             ) : (
               <Link to="/settings" className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300 dark:border-amber-800 hover:bg-amber-100 transition-colors shadow-2xs">
                 <span className="w-2 h-2 rounded-full bg-amber-400" />
@@ -3321,11 +3326,7 @@ export default function POS() {
         const shopGst = (isGstActive && activeShop.gstNumber) ? activeShop.gstNumber : '';
         const formattedDate = new Date(checkoutResult.createdAt || Date.now()).toLocaleDateString('en-IN');
         const formattedTime = new Date(checkoutResult.createdAt || Date.now()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-        let hwPaperSize: string | undefined;
-        try {
-          const hwRaw = localStorage.getItem('hardware_settings');
-          if (hwRaw) hwPaperSize = JSON.parse(hwRaw)?.paperSize;
-        } catch {}
+        const hwPaperSize = getShopJson<any>('hardware_settings', null, activeShop?.shopId)?.paperSize;
         const paperSpec: '58mm' | '80mm' =
           hwPaperSize === '58mm' || (activeShop as any)?.settings?.paperSize === '58mm' || (activeShop as any)?.receiptPaperSize === '58mm'
             ? '58mm'

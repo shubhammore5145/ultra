@@ -31,18 +31,15 @@ import { useAuth } from '../contexts/AuthContext';
 import type { Product } from '../types';
 import { CameraScanner } from '../components/CameraScanner';
 import { cacheProductsOffline, getCachedProductsOffline } from '../lib/storage';
+import { getShopJson, setShopJson } from '../lib/shopStorage';
 
 export default function Products() {
   const { shopData } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [products, setProducts] = useState<Product[]>(() => {
-    try {
-      const cached = localStorage.getItem('pos_products_cache');
-      return cached ? JSON.parse(cached) : [];
-    } catch {
-      return [];
-    }
+    const cached = getShopJson<Product[]>('pos_products_cache', [], shopData?.shopId);
+    return Array.isArray(cached) ? cached : [];
   });
   const [loading, setLoading] = useState(false);
   
@@ -67,12 +64,8 @@ export default function Products() {
   const [newCategoryInput, setNewCategoryInput] = useState('');
   const [categorySuccessMsg, setCategorySuccessMsg] = useState('');
   const [customCategories, setCustomCategories] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('martgpt_custom_categories');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
+    const saved = getShopJson<string[]>('martgpt_custom_categories', [], shopData?.shopId);
+    return Array.isArray(saved) ? saved : [];
   });
 
   const openPriceModal = (product: Product) => {
@@ -150,15 +143,16 @@ export default function Products() {
   const navigate = useNavigate();
 
   const fetchProducts = async () => {
+    const activeSid = shopData?.shopId;
+    if (!activeSid) return;
     setLoading(true);
     try {
       const data = await api.products.list();
       if (Array.isArray(data) && data.length > 0) {
         setProducts(data);
-        cacheProductsOffline(data).catch(() => {});
+        cacheProductsOffline(data, activeSid).catch(() => {});
       } else {
-        // Fallback to IndexedDB / local cache if API returns empty
-        const cached = await getCachedProductsOffline();
+        const cached = await getCachedProductsOffline(activeSid);
         if (Array.isArray(cached) && cached.length > 0) {
           setProducts(cached);
           return;
@@ -170,7 +164,7 @@ export default function Products() {
     } catch (err) {
       console.error('Failed to load products', err);
       try {
-        const cached = await getCachedProductsOffline();
+        const cached = await getCachedProductsOffline(activeSid);
         if (Array.isArray(cached) && cached.length > 0) {
           setProducts(cached);
           return;
@@ -182,6 +176,10 @@ export default function Products() {
   };
 
   useEffect(() => {
+    const scopedCats = getShopJson<string[]>('martgpt_custom_categories', [], shopData?.shopId);
+    setCustomCategories(Array.isArray(scopedCats) ? scopedCats : []);
+    const scopedProds = getShopJson<Product[]>('pos_products_cache', [], shopData?.shopId);
+    setProducts(Array.isArray(scopedProds) ? scopedProds : []);
     fetchProducts();
   }, [shopData?.shopId]);
 
@@ -203,9 +201,7 @@ export default function Products() {
 
     const updated = Array.from(new Set([...customCategories, targetName]));
     setCustomCategories(updated);
-    try {
-      localStorage.setItem('martgpt_custom_categories', JSON.stringify(updated));
-    } catch {}
+    setShopJson('martgpt_custom_categories', updated, shopData?.shopId);
 
     setSelectedCategory(targetName);
     setCategorySuccessMsg(`Category "${targetName}" created & filter applied!`);
@@ -219,9 +215,7 @@ export default function Products() {
   const handleDeleteCategory = (catToDelete: string) => {
     const updated = customCategories.filter(c => c !== catToDelete);
     setCustomCategories(updated);
-    try {
-      localStorage.setItem('martgpt_custom_categories', JSON.stringify(updated));
-    } catch {}
+    setShopJson('martgpt_custom_categories', updated, shopData?.shopId);
     if (selectedCategory === catToDelete) {
       setSelectedCategory('all');
     }

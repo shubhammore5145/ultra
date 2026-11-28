@@ -13,6 +13,7 @@ import {
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { Button } from '../components/ui/button';
+import { sendOrFallbackWhatsApp } from '../lib/whatsappDispatch';
 import type { Transaction, Product, Customer, Expense, UdharTransaction } from '../types';
 
 type TimeRange = 'today' | '7days' | '30days' | 'customMonth' | 'all';
@@ -664,11 +665,24 @@ export default function Analytics() {
     }
   };
 
-  const handleSendWhatsAppSummary = () => {
-    const text = encodeURIComponent(generateWhatsAppSummary());
-    const phone = shopData?.phone ? shopData.phone.replace(/[^0-9]/g, '') : '';
-    const url = phone ? `https://wa.me/91${phone}?text=${text}` : `https://wa.me/?text=${text}`;
-    window.open(url, '_blank');
+  const dispatchAnalyticsWhatsApp = async (rawPhone: string | undefined, message: string, label = 'WhatsApp message') => {
+    const res = await sendOrFallbackWhatsApp({
+      phone: rawPhone,
+      message,
+      shopId: shopData?.shopId,
+      openFallback: true
+    });
+    if (res.method === 'auto' && res.success) {
+      alert(`✅ ${label} sent automatically to +91 ${res.phone}!`);
+    } else if (res.method === 'invalid' && typeof window !== 'undefined') {
+      window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleSendWhatsAppSummary = async () => {
+    const msg = generateWhatsAppSummary();
+    const rawPhone = (shopData as any)?.settings?.whatsappSummaryPhone || shopData?.phone || '';
+    await dispatchAnalyticsWhatsApp(rawPhone, msg, 'Executive Summary');
   };
 
   return (
@@ -1407,16 +1421,17 @@ export default function Analytics() {
                         </td>
                         <td className="py-3 text-right">
                           {cust.phone ? (
-                            <a
-                              href={`https://wa.me/91${cust.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-                                `Dear ${cust.name}! 🙏\nThank you for being our valued customer at ${shopData?.name || 'our store'}. We look forward to serving you again soon!`
-                              )}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 hover:text-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800"
+                            <button
+                              type="button"
+                              onClick={() => dispatchAnalyticsWhatsApp(
+                                cust.phone,
+                                `Dear ${cust.name}! 🙏\nThank you for being our valued customer at ${shopData?.name || 'our store'}. We look forward to serving you again soon!`,
+                                `Thank you message`
+                              )}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 hover:text-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 cursor-pointer"
                             >
                               <MessageSquare className="h-3 w-3" /> WhatsApp
-                            </a>
+                            </button>
                           ) : (
                             <span className="text-[10px] text-muted-foreground">—</span>
                           )}
@@ -1447,16 +1462,17 @@ export default function Analytics() {
                       <p className="text-[10px] text-muted-foreground">Past Spend: ₹{c.totalSpent || 0}</p>
                     </div>
                     {c.phone && (
-                      <a
-                        href={`https://wa.me/91${c.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-                          `Dear ${c.name}! 🙏\nWe haven't seen you at ${shopData?.name || 'our store'} recently. Enjoy an exclusive 5% discount on your next visit!`
-                        )}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg"
+                      <button
+                        type="button"
+                        onClick={() => dispatchAnalyticsWhatsApp(
+                          c.phone,
+                          `Dear ${c.name}! 🙏\nWe haven't seen you at ${shopData?.name || 'our store'} recently. Enjoy an exclusive 5% discount on your next visit!`,
+                          'Offer message'
+                        )}
+                        className="text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg cursor-pointer"
                       >
                         Send Offer 🎁
-                      </a>
+                      </button>
                     )}
                   </div>
                 ))}
@@ -1548,16 +1564,17 @@ export default function Analytics() {
                     </div>
 
                     {cust.phone && (
-                      <a
-                        href={`https://wa.me/91${cust.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-                          `Dear ${cust.name}! 🙏\nThis is a gentle reminder that your pending balance at ${shopData?.name || 'our store'} is ₹${cust.balance}. Please clear it at your earliest convenience. Thank you!`
-                        )}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
+                      <button
+                        type="button"
+                        onClick={() => dispatchAnalyticsWhatsApp(
+                          cust.phone,
+                          `Dear ${cust.name}! 🙏\nThis is a gentle reminder that your pending balance at ${shopData?.name || 'our store'} is ₹${cust.balance}. Please clear it at your earliest convenience. Thank you!`,
+                          `Udhar reminder for ${cust.name}`
+                        )}
+                        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer"
                       >
                         <MessageSquare className="h-3.5 w-3.5" /> Send WhatsApp Reminder
-                      </a>
+                      </button>
                     )}
                   </div>
                 ))
@@ -1847,7 +1864,7 @@ export default function Analytics() {
                 onClick={handleSendWhatsAppSummary}
                 className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5"
               >
-                <MessageSquare className="h-4 w-4" /> Open in WhatsApp
+                <MessageSquare className="h-4 w-4" /> Send on WhatsApp
               </Button>
             </div>
           </div>

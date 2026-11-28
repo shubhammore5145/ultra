@@ -9,6 +9,8 @@
  * - Dedicated helpers for Product catalog, Receipts, and Offline Sync Queue
  */
 
+import { resolveActiveShopId, shopStorageKey } from './shopStorage';
+
 const DB_NAME = 'martgpt_storage_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'keyval';
@@ -273,31 +275,39 @@ export async function getReceiptOffline(cleanId: string): Promise<any | null> {
 }
 
 /**
- * Save large product catalog into IndexedDB
+ * Save large product catalog into IndexedDB strictly scoped per shopId
  */
-export async function cacheProductsOffline(products: any[]): Promise<void> {
-  await idbSet('pos_products_cache', products);
+export async function cacheProductsOffline(products: any[], explicitShopId?: string): Promise<void> {
+  const scopedKey = shopStorageKey('pos_products_cache', explicitShopId);
+  if (!scopedKey) return;
+
+  await idbSet(scopedKey, products);
   try {
     // If product list is small (< 500 items), dual write for synchronous init
     if (products.length <= 500) {
-      localStorage.setItem('pos_products_cache', JSON.stringify(products));
+      localStorage.setItem(scopedKey, JSON.stringify(products));
     }
+    localStorage.removeItem('pos_products_cache');
   } catch {
     // Quota reached in localStorage, but IndexedDB safely holds all products!
   }
 }
 
 /**
- * Read cached products (synchronous localStorage check + async IndexedDB load)
+ * Read cached products strictly for the active shopId
  */
-export async function getCachedProductsOffline(): Promise<any[]> {
-  const fromIdb = await idbGet<any[]>('pos_products_cache');
+export async function getCachedProductsOffline(explicitShopId?: string): Promise<any[]> {
+  const sid = resolveActiveShopId(explicitShopId);
+  if (!sid) return [];
+  const scopedKey = `pos_products_cache__${sid}`;
+
+  const fromIdb = await idbGet<any[]>(scopedKey);
   if (Array.isArray(fromIdb) && fromIdb.length > 0) {
     return fromIdb;
   }
 
   try {
-    const raw = localStorage.getItem('pos_products_cache');
+    const raw = localStorage.getItem(scopedKey);
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];

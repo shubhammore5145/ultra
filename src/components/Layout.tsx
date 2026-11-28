@@ -98,6 +98,7 @@ export default function Layout() {
 
   useEffect(() => {
     const fetchUnread = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const res = await api.notifications.list();
         if (res && typeof res.unreadCount === 'number') {
@@ -107,7 +108,7 @@ export default function Layout() {
     };
 
     fetchUnread();
-    const interval = setInterval(fetchUnread, 20000);
+    const interval = setInterval(fetchUnread, 90000);
     return () => clearInterval(interval);
   }, []);
 
@@ -269,7 +270,7 @@ export default function Layout() {
             sidebarCollapsed ? 'w-0 opacity-0 pointer-events-none' : 'w-60 opacity-100'
           }`}
         >
-          <Sidebar onCollapse={collapseSidebar} />
+          <Sidebar onCollapse={collapseSidebar} unreadNotifs={unreadNotifs} />
         </aside>
 
         {/* Main Content with Native Touch Scrolling on Mobile */}

@@ -1,4 +1,3 @@
-import { useState, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { 
   LayoutDashboard, ShoppingCart, Package, Users, CreditCard,
@@ -8,7 +7,6 @@ import {
   PanelLeftClose
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { api } from '../lib/api';
 import { hasPermission } from '../lib/permissions';
 
 const navItems = [
@@ -33,29 +31,13 @@ const navItems = [
 ];
 
 /** Desktop Sidebar */
-export function Sidebar({ onCollapse }: { onCollapse?: () => void }) {
+export function Sidebar({ onCollapse, unreadNotifs = 0 }: { onCollapse?: () => void; unreadNotifs?: number }) {
   const { userData, shopData, logout } = useAuth();
-  const [unreadNotifs, setUnreadNotifs] = useState(0);
   const filteredNav = navItems.filter(item => {
     if (userData?.role === 'admin') return true;
     if (item.permissionKey === 'notifications' || item.permissionKey === 'support') return true;
     return hasPermission(userData, item.permissionKey);
   });
-
-  useEffect(() => {
-    const fetchUnread = async () => {
-      try {
-        const res = await api.notifications.list();
-        if (res && typeof res.unreadCount === 'number') {
-          setUnreadNotifs(res.unreadCount);
-        }
-      } catch {}
-    };
-
-    fetchUnread();
-    const interval = setInterval(fetchUnread, 20000);
-    return () => clearInterval(interval);
-  }, []);
 
   return (
     <div className="flex h-full w-60 flex-col border-r border-border bg-card">

@@ -275,12 +275,19 @@ export default function Settings() {
 
       setLoading(false);
       fetchStaff();
-      
-      fetchWhatsappStatus();
-      const interval = setInterval(fetchWhatsappStatus, 3000);
-      return () => clearInterval(interval);
     }
   }, [shopData]);
+
+  useEffect(() => {
+    if (!shopData?.shopId) return;
+    fetchWhatsappStatus();
+    const pollMs = waProvider === 'baileys' ? 5000 : 30000;
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchWhatsappStatus();
+    }, pollMs);
+    return () => clearInterval(interval);
+  }, [shopData?.shopId, waProvider]);
 
   // ── Hardware Helper Functions ──────────────────────────────
   const playScannerBeep = () => {

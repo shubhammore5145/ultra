@@ -67,7 +67,10 @@ export default function Notifications() {
 
   useEffect(() => {
     fetchNotifications();
-    const interval = setInterval(() => fetchNotifications(true), 15000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchNotifications(true);
+    }, 45000);
     return () => clearInterval(interval);
   }, [fetchNotifications]);
 

@@ -290,9 +290,10 @@ export default function POS() {
     }
   };
 
-  // Poll WhatsApp Bot status for live indicator (specific to this shop)
+  // Poll WhatsApp Bot status for live indicator (lightweight 45s poll while tab is visible)
   useEffect(() => {
     const checkWa = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const data = await api.whatsapp.status(shopData?.shopId);
         setLiveWaStatus(data.status || 'DISCONNECTED');
@@ -301,7 +302,7 @@ export default function POS() {
       }
     };
     checkWa();
-    const interval = setInterval(checkWa, 7000);
+    const interval = setInterval(checkWa, 45000);
     return () => clearInterval(interval);
   }, [shopData?.shopId]);
 

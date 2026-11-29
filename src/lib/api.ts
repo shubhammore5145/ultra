@@ -398,10 +398,18 @@ export const api = {
     create: (data: any) => fetchAPI('/purchases', { method: 'POST', body: JSON.stringify(data) })
   },
   transactions: {
-    list: async () => {
+    list: async (params?: { all?: boolean; month?: string; startDate?: string; endDate?: string; limit?: number }) => {
       let list: any[] = [];
       try {
-        const res = await fetchAPI('/transactions', { method: 'GET' });
+        const queryParts: string[] = [];
+        if (params?.all) queryParts.push('all=true');
+        if (params?.month) queryParts.push(`month=${encodeURIComponent(params.month)}`);
+        if (params?.startDate) queryParts.push(`startDate=${encodeURIComponent(params.startDate)}`);
+        if (params?.endDate) queryParts.push(`endDate=${encodeURIComponent(params.endDate)}`);
+        if (params?.limit) queryParts.push(`limit=${params.limit}`);
+        const queryString = queryParts.length ? `?${queryParts.join('&')}` : '';
+
+        const res = await fetchAPI(`/transactions${queryString}`, { method: 'GET' });
         if (Array.isArray(res)) list = res;
       } catch (e) {
         console.warn('Failed to fetch server transactions:', e);
@@ -841,6 +849,22 @@ export const api = {
       return fetchAPI(`/superadmin/impersonate/${shopId}`, {
         method: 'POST',
         headers: masterKey ? { 'x-superadmin-key': masterKey } : {}
+      });
+    },
+    createShop: async (data: any, key?: string) => {
+      const masterKey = (key || sessionStorage.getItem('martgpt_superadmin_key') || '').trim();
+      return fetchAPI('/superadmin/shops', {
+        method: 'POST',
+        headers: masterKey ? { 'x-superadmin-key': masterKey } : {},
+        body: JSON.stringify(data)
+      });
+    },
+    updateShopDetails: async (shopId: string, data: any, key?: string) => {
+      const masterKey = (key || sessionStorage.getItem('martgpt_superadmin_key') || '').trim();
+      return fetchAPI(`/superadmin/shops/${shopId}`, {
+        method: 'PUT',
+        headers: masterKey ? { 'x-superadmin-key': masterKey } : {},
+        body: JSON.stringify(data)
       });
     }
   }

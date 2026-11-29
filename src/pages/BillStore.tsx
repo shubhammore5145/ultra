@@ -41,7 +41,7 @@ export default function BillStore() {
     setLoading(true);
     try {
       const [txList, custList, prodList, retList] = await Promise.all([
-        api.transactions.list(),
+        api.transactions.list({ all: true }),
         api.customers.list(),
         api.products.list(),
         api.salesReturns.list().catch(() => [])

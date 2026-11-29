@@ -50,7 +50,7 @@ export default function Reports() {
       setLoading(true);
       try {
         const [salesData, productsData, expensesData, customersData] = await Promise.all([
-          api.transactions.list(),
+          api.transactions.list({ all: true }),
           api.products.list(),
           api.expenses.list(),
           api.customers.list()

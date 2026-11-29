@@ -68,10 +68,11 @@ export default function Layout() {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    // Periodically poll offline queue count
+    // Periodically poll offline queue count (pause when tab hidden to save CPU/battery)
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       setOfflineCount(getOfflineQueue().length);
-    }, 5000);
+    }, 10000);
 
     return () => {
       window.removeEventListener('online', handleOnline);

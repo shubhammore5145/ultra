@@ -112,6 +112,60 @@ export default function POS() {
     return () => { isMountedRef.current = false; };
   }, []);
 
+  // Auto-scroll and visual feedback for newly added/updated cart items
+  const [lastAddedId, setLastAddedId] = useState<string | null>(null);
+  const [lastAddedInfo, setLastAddedInfo] = useState<{ id: string; name: string; price: number; qty: number; time: number } | null>(null);
+  const cartContainerRef = useRef<HTMLDivElement>(null);
+  const cartBottomRef = useRef<HTMLDivElement>(null);
+
+  const playAddSound = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1760, ctx.currentTime);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.08);
+    } catch {}
+  }, []);
+
+  // Auto-scroll to newly added product so cashier instantly sees it
+  useEffect(() => {
+    if (!lastAddedId) return;
+    const timer = setTimeout(() => {
+      const el = document.getElementById(`cart-item-${lastAddedId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } else if (cartBottomRef.current) {
+        cartBottomRef.current.scrollIntoView({ behavior: 'smooth' });
+      }
+    }, 40);
+
+    const clearHighlight = setTimeout(() => {
+      setLastAddedId(null);
+    }, 2500);
+
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(clearHighlight);
+    };
+  }, [cart, lastAddedId]);
+
+  useEffect(() => {
+    if (!lastAddedInfo) return;
+    const bannerTimer = setTimeout(() => {
+      setLastAddedInfo(null);
+    }, 3500);
+    return () => clearTimeout(bannerTimer);
+  }, [lastAddedInfo]);
+
 
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -496,12 +550,33 @@ export default function POS() {
         }
         const newQty = existing.qty + 1;
         const pricing = resolveEffectivePricing(existing, newQty);
+
+        setLastAddedId(product.id);
+        setLastAddedInfo({
+          id: product.id,
+          name: product.name,
+          price: Number(pricing.sellingPrice || product.sellingPrice || 0),
+          qty: newQty,
+          time: Date.now()
+        });
+        playAddSound();
+
         return prev.map(item => 
           item.id === product.id ? { ...item, qty: newQty, sellingPrice: pricing.sellingPrice, rateType: pricing.rateType } : item
         );
       }
 
       const initialPricing = resolveEffectivePricing(product, 1);
+
+      setLastAddedId(product.id);
+      setLastAddedInfo({
+        id: product.id,
+        name: product.name,
+        price: Number(initialPricing.sellingPrice || product.sellingPrice || 0),
+        qty: 1,
+        time: Date.now()
+      });
+      playAddSound();
 
       const itemToAdd: CartItem = {
         ...product,
@@ -513,7 +588,7 @@ export default function POS() {
       };
       return [...prev, itemToAdd];
     });
-  }, [triggerStockAlert, resolveEffectivePricing]);
+  }, [triggerStockAlert, resolveEffectivePricing, playAddSound]);
 
   // Anti-double-scan guard for hardware barcode scanners (prevents duplicate qty on single scan)
   const lastScanRef = useRef<{ code: string; time: number }>({ code: '', time: 0 });
@@ -776,6 +851,18 @@ export default function POS() {
         }
 
         if (newQty <= 0) return item;
+
+        if (delta > 0) {
+          setLastAddedId(id);
+          playAddSound();
+          setLastAddedInfo({
+            id: item.id,
+            name: item.name,
+            price: Number(item.sellingPrice || 0),
+            qty: newQty,
+            time: Date.now()
+          });
+        }
 
         const pricing = resolveEffectivePricing(item, newQty);
         return { ...item, qty: newQty, sellingPrice: pricing.sellingPrice, rateType: pricing.rateType };
@@ -1421,6 +1508,30 @@ export default function POS() {
 
   return (
     <div className="flex flex-col md:flex-row h-full gap-6 relative print:block print:h-auto print:gap-0">
+      {/* Non-blocking Checkout Success Toast */}
+      {checkoutToast && (
+        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[9999] max-w-md w-[92%] sm:w-auto bg-slate-900/95 backdrop-blur-md text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 border border-emerald-500/40 animate-in slide-in-from-top-4 fade-in duration-300 print:hidden">
+          <div className="h-8 w-8 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+            <CheckCircle2 className="h-5 w-5" />
+          </div>
+          <div className="flex-1 min-w-0 pr-2">
+            <p className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider leading-tight">
+              Bill Completed #{checkoutToast.id.slice(-6).toUpperCase()}
+            </p>
+            <p className="text-sm font-black text-white leading-tight mt-0.5">
+              ₹{checkoutToast.total.toFixed(2)} • {checkoutToast.paymentMethod}
+            </p>
+          </div>
+          <button 
+            type="button"
+            onClick={() => setCheckoutToast(null)} 
+            className="text-white/60 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* Floating Notification for WhatsApp Bill */}
       {floatingNotification && (
         <div className="fixed top-5 right-5 z-[9999] max-w-sm w-full bg-emerald-600 text-white px-5 py-3.5 rounded-2xl shadow-2xl flex items-center gap-3 border border-emerald-400/40 animate-in slide-in-from-top-4 fade-in duration-300 print:hidden">
@@ -1997,6 +2108,12 @@ export default function POS() {
       {/* Mobile Floating Cart Summary - Only visible when cart has items */}
       {cart.length > 0 && (
         <div className="md:hidden fixed bottom-[60px] left-2 right-2 sm:left-4 sm:right-4 p-2.5 sm:p-3 bg-card/95 backdrop-blur-xl border border-border/80 rounded-2xl shadow-[0_8px_30px_rgba(0,0,0,0.25)] z-40 animate-in slide-in-from-bottom-3 duration-200">
+          {lastAddedInfo && (
+            <div className="mb-2 px-2.5 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-xl flex items-center justify-between animate-in slide-in-from-bottom-2 shadow-xs">
+              <span className="truncate">✓ Added: {lastAddedInfo.name}</span>
+              <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded font-mono ml-2 shrink-0">₹{lastAddedInfo.price}</span>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-3 max-w-md mx-auto">
             <div className="flex items-center gap-2.5">
               <div className="h-10 w-10 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
@@ -2150,7 +2267,25 @@ export default function POS() {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 overscroll-contain">
+        {/* Live Feedback: Just Added Item Confirmation Banner */}
+        {lastAddedInfo && (
+          <div className="mx-3 my-2 px-3 py-2 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-400 dark:border-emerald-700/80 rounded-xl flex items-center justify-between text-xs animate-in slide-in-from-top-2 duration-300 shadow-xs shrink-0">
+            <div className="flex items-center gap-2 overflow-hidden">
+              <span className="flex h-2.5 w-2.5 rounded-full bg-emerald-500 animate-ping shrink-0" />
+              <span className="font-bold text-emerald-900 dark:text-emerald-100 truncate">
+                ✓ Added: <strong>{lastAddedInfo.name}</strong>
+              </span>
+              <span className="text-[10px] bg-emerald-600 text-white font-black px-1.5 py-0.5 rounded shrink-0">
+                ₹{lastAddedInfo.price} × {lastAddedInfo.qty}
+              </span>
+            </div>
+            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap ml-2 shrink-0">
+              {cart.reduce((s, i) => s + i.qty, 0)} in Bill
+            </span>
+          </div>
+        )}
+
+        <div ref={cartContainerRef} className="flex-1 overflow-y-auto p-4 space-y-4 overscroll-contain">
           {cart.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-muted-foreground space-y-2 py-12">
               <ShoppingCart className="h-12 w-12 opacity-20" />
@@ -2171,36 +2306,51 @@ export default function POS() {
               </Button>
             </div>
           ) : (
-            cart.map(item => {
-              const itemIsWeight = isWeightItem(item);
-              const maxStock = Number(item.stock ?? 999999);
-              const isMaxStockReached = !itemIsWeight && item.qty >= maxStock;
-              const origProduct = products.find(p => p.id === item.id);
-              const singleUnitPrice = Number(origProduct?.sellingPrice ?? item.sellingPrice ?? 0);
-              const packMinQty = Number(origProduct?.bulkMinQty ?? item.bulkMinQty ?? 0);
-              const packUnitPrice = Number(origProduct?.bulkPrice ?? item.bulkPrice ?? 0);
-              const hasPackDeal = packMinQty > 0 && packUnitPrice > 0;
-              const isPackRateActive = hasPackDeal && item.qty >= packMinQty;
-              const packTotalPrice = hasPackDeal ? Math.round(packMinQty * packUnitPrice * 100) / 100 : 0;
-              const lineTotal = Math.round((item.sellingPrice || 0) * item.qty * 100) / 100;
+            <>
+              {cart.map(item => {
+                const isRecentlyAdded = lastAddedId === item.id;
+                const itemIsWeight = isWeightItem(item);
+                const maxStock = Number(item.stock ?? 999999);
+                const isMaxStockReached = !itemIsWeight && item.qty >= maxStock;
+                const origProduct = products.find(p => p.id === item.id);
+                const singleUnitPrice = Number(origProduct?.sellingPrice ?? item.sellingPrice ?? 0);
+                const packMinQty = Number(origProduct?.bulkMinQty ?? item.bulkMinQty ?? 0);
+                const packUnitPrice = Number(origProduct?.bulkPrice ?? item.bulkPrice ?? 0);
+                const hasPackDeal = packMinQty > 0 && packUnitPrice > 0;
+                const isPackRateActive = hasPackDeal && item.qty >= packMinQty;
+                const packTotalPrice = hasPackDeal ? Math.round(packMinQty * packUnitPrice * 100) / 100 : 0;
+                const lineTotal = Math.round((item.sellingPrice || 0) * item.qty * 100) / 100;
 
-              return (
-                <div key={item.id} className="flex flex-col border-b border-border/70 pb-3 gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex-1 pr-2">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <p className="font-bold text-sm leading-tight text-foreground">{item.name}</p>
-                        {itemIsWeight && (
-                          <span className="text-[10px] bg-amber-500 text-white font-black px-2 py-0.5 rounded shadow-2xs">
-                            Loose Item
-                          </span>
-                        )}
-                        {isPackRateActive && (
-                          <span className="text-[10px] bg-emerald-600 text-white font-black px-2 py-0.5 rounded shadow-2xs">
-                            📦 Pack Deal Applied!
-                          </span>
-                        )}
-                      </div>
+                return (
+                  <div 
+                    key={item.id} 
+                    id={`cart-item-${item.id}`} 
+                    className={`flex flex-col border-b border-border/70 pb-3 gap-1.5 transition-all duration-300 ${
+                      isRecentlyAdded 
+                        ? 'bg-emerald-500/15 dark:bg-emerald-500/20 border-emerald-500 ring-2 ring-emerald-500/40 rounded-xl p-2.5 shadow-sm' 
+                        : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex-1 pr-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-bold text-sm leading-tight text-foreground">{item.name}</p>
+                          {isRecentlyAdded && (
+                            <span className="text-[10px] bg-emerald-600 text-white font-bold px-1.5 py-0.5 rounded shadow-xs animate-pulse">
+                              ✨ Just Added
+                            </span>
+                          )}
+                          {itemIsWeight && (
+                            <span className="text-[10px] bg-amber-500 text-white font-black px-2 py-0.5 rounded shadow-2xs">
+                              Loose Item
+                            </span>
+                          )}
+                          {isPackRateActive && (
+                            <span className="text-[10px] bg-emerald-600 text-white font-black px-2 py-0.5 rounded shadow-2xs">
+                              📦 Pack Deal Applied!
+                            </span>
+                          )}
+                        </div>
                       <p className="text-foreground/80 text-xs mt-1 font-medium">
                         ₹{Number((item.sellingPrice || 0).toFixed(2))}{item.unit ? `/${item.unit}` : ''} × <strong className="text-foreground font-black text-xs bg-muted px-1.5 py-0.5 rounded">{formatQuantityDisplay(item)}</strong>
                         {isPackRateActive && singleUnitPrice > packUnitPrice && (
@@ -2357,7 +2507,9 @@ export default function POS() {
                   )}
                 </div>
               );
-            })
+            })}
+            <div ref={cartBottomRef} className="h-1" />
+          </>
           )}
         </div>
 
@@ -3301,6 +3453,7 @@ export default function POS() {
       {/* Hidden Receipt Template for Thermal Printing */}
       {checkoutResult && (() => {
         const activeShop = shopData || {
+          shopId: 'default',
           shopName: 'SHIV SHAKATI',
           name: 'SHIV SHAKATI',
           address: 'samta coloni shivaji nagara waluj walyj.bk aurangabad -431133',
@@ -3327,7 +3480,7 @@ export default function POS() {
         const shopGst = (isGstActive && activeShop.gstNumber) ? activeShop.gstNumber : '';
         const formattedDate = new Date(checkoutResult.createdAt || Date.now()).toLocaleDateString('en-IN');
         const formattedTime = new Date(checkoutResult.createdAt || Date.now()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-        const hwPaperSize = getShopJson<any>('hardware_settings', null, activeShop?.shopId)?.paperSize;
+        const hwPaperSize = getShopJson<any>('hardware_settings', null, (activeShop as any)?.shopId || shopData?.shopId)?.paperSize;
         const paperSpec: '58mm' | '80mm' =
           hwPaperSize === '58mm' || (activeShop as any)?.settings?.paperSize === '58mm' || (activeShop as any)?.receiptPaperSize === '58mm'
             ? '58mm'

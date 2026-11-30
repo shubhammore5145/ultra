@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { Printer, Download, Store, IndianRupee, ArrowLeft, Loader2 } from 'lucide-react';
+import { Printer, Download, Store, IndianRupee, ArrowLeft, Loader2, Smartphone } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { getReceiptOffline } from '../lib/storage';
+import { QRCodeSVG } from 'qrcode.react';
 
 export default function Receipt() {
   const { id } = useParams();
@@ -262,6 +263,43 @@ export default function Receipt() {
                   </div>
                 )}
               </>
+            );
+          })()}
+
+          {/* Dynamic UPI Payment QR Code */}
+          {(() => {
+            const rawUpiId = String(receipt.shopUpiId || '').trim();
+            const phoneDigits = String(receipt.shopPhone || '').replace(/\D/g, '').slice(-10);
+            const effectiveUpiId = rawUpiId || (phoneDigits ? `${phoneDigits}@upi` : '');
+            const finalTotal = Number(receipt.totalAmount || receipt.total || 0);
+            const billId = String(receipt.id || '').slice(-8).toUpperCase();
+            const shopName = String(receipt.shopName || 'Kirana Store').trim();
+
+            if (!effectiveUpiId || finalTotal <= 0) return null;
+
+            const upiUri = `upi://pay?pa=${encodeURIComponent(effectiveUpiId)}&pn=${encodeURIComponent(shopName)}&am=${finalTotal.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Bill ' + billId)}`;
+
+            return (
+              <div className="mx-6 my-4 p-4 rounded-2xl bg-gradient-to-b from-indigo-50/70 to-blue-50/70 dark:from-indigo-950/40 dark:to-blue-950/40 border border-indigo-200 dark:border-indigo-800 text-center flex flex-col items-center">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950 dark:text-indigo-200 mb-2.5">
+                  <Smartphone className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>Scan to Pay ₹{finalTotal.toFixed(2)} via UPI</span>
+                </div>
+                <div className="bg-white p-3 rounded-2xl shadow-sm border border-indigo-100">
+                  <QRCodeSVG
+                    value={upiUri}
+                    size={140}
+                    level="M"
+                    includeMargin={false}
+                  />
+                </div>
+                <p className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 mt-2">
+                  Google Pay • PhonePe • Paytm • Any UPI App
+                </p>
+                <p className="text-[10px] font-mono text-zinc-500 mt-0.5">
+                  UPI ID: {effectiveUpiId}
+                </p>
+              </div>
             );
           })()}
 

@@ -25,6 +25,7 @@ import { saveReceiptOffline, cacheProductsOffline, getCachedProductsOffline, pru
 import { getShopJson, setShopJson, resolveShopGstEnabled } from '../lib/shopStorage';
 import { formatWhatsAppBillText } from '../lib/whatsappBillText';
 import JsBarcode from 'jsbarcode';
+import { QRCodeSVG } from 'qrcode.react';
 
 const playSoundboxAlert = (amount: number, method: string) => {
   try {
@@ -3153,6 +3154,53 @@ export default function POS() {
                   </Button>
                 </div>
 
+                {/* On-screen Live UPI Payment QR for Counter Customers */}
+                {splitAmounts.upi > 0 && (() => {
+                  const rawUpiId = String((shopData as any)?.upiId || (shopData as any)?.settings?.upiId || '').trim();
+                  const phoneDigits = String(shopData?.phone || '').replace(/\D/g, '').slice(-10);
+                  const effectiveUpiId = rawUpiId || (phoneDigits ? `${phoneDigits}@upi` : '');
+                  const merchantName = String(shopData?.shopName || shopData?.name || 'Kirana Store').trim();
+
+                  if (!effectiveUpiId) {
+                    return (
+                      <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl text-xs text-amber-900 dark:text-amber-200">
+                        <p className="font-bold">⚠️ UPI ID is not configured.</p>
+                        <p className="text-[11px] mt-0.5">Please add your UPI ID in <strong>Settings → Store Profile</strong> to enable instant QR codes.</p>
+                      </div>
+                    );
+                  }
+
+                  const upiQrUri = `upi://pay?pa=${encodeURIComponent(effectiveUpiId)}&pn=${encodeURIComponent(merchantName)}&am=${splitAmounts.upi.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Bill POS')}`;
+
+                  return (
+                    <div className="bg-gradient-to-b from-indigo-50/90 to-blue-50/90 dark:from-indigo-950/40 dark:to-blue-950/40 border-2 border-indigo-400 dark:border-indigo-600 rounded-2xl p-4 flex flex-col items-center justify-center text-center shadow-sm animate-in zoom-in-95 duration-200">
+                      <div className="flex items-center gap-1.5 mb-2">
+                        <Smartphone className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                        <span className="text-xs font-black text-indigo-950 dark:text-indigo-200 uppercase tracking-wide">
+                          Customer Scan &amp; Pay via UPI
+                        </span>
+                      </div>
+                      <div className="bg-white p-3 rounded-2xl shadow-md border-2 border-indigo-200 dark:border-zinc-700">
+                        <QRCodeSVG
+                          value={upiQrUri}
+                          size={155}
+                          level="M"
+                          includeMargin={false}
+                        />
+                      </div>
+                      <p className="text-2xl font-black text-indigo-900 dark:text-indigo-100 mt-2">
+                        ₹{splitAmounts.upi.toFixed(2)}
+                      </p>
+                      <p className="text-[11px] font-semibold text-muted-foreground mt-0.5">
+                        Scan with GPay • PhonePe • Paytm • BHIM
+                      </p>
+                      <p className="text-[10px] font-mono text-zinc-500 mt-0.5">
+                        UPI ID: {effectiveUpiId}
+                      </p>
+                    </div>
+                  );
+                })()}
+
                 {/* Udhar Input */}
                 <div className="flex items-center gap-2">
                   <Label className="w-16 font-bold text-sm text-orange-600 dark:text-orange-400">Udhar:</Label>
@@ -3669,6 +3717,48 @@ export default function POS() {
                 ✨ You Saved: ₹{grandTotalSavings.toFixed(2)} ({savingsPercentage}% savings)
               </div>
             )}
+
+            {/* DYNAMIC UPI PAYMENT QR CODE ON BILL */}
+            {(() => {
+              const isUpiBill = checkoutResult.paymentMethod === 'upi' || 
+                (checkoutResult.splitAmounts && Number(checkoutResult.splitAmounts.upi || 0) > 0);
+              const upiPayAmount = checkoutResult.splitAmounts && Number(checkoutResult.splitAmounts.upi || 0) > 0
+                ? Number(checkoutResult.splitAmounts.upi)
+                : Number(checkoutResult.total || checkoutResult.totalAmount || 0);
+
+              const rawUpiId = String((activeShop as any)?.upiId || (activeShop as any)?.settings?.upiId || (shopData as any)?.upiId || '').trim();
+              const phoneDigits = String(activeShop?.phone || shopData?.phone || '').replace(/\D/g, '').slice(-10);
+              const effectiveUpiId = rawUpiId || (phoneDigits ? `${phoneDigits}@upi` : '');
+              const merchantName = String(activeShop?.shopName || activeShop?.name || 'Kirana Store').trim();
+              const billInvId = String(checkoutResult.id || '').slice(-8).toUpperCase();
+
+              if (!effectiveUpiId || upiPayAmount <= 0) return null;
+
+              const upiQrUri = `upi://pay?pa=${encodeURIComponent(effectiveUpiId)}&pn=${encodeURIComponent(merchantName)}&am=${upiPayAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Bill ' + billInvId)}`;
+              const qrDimension = paperSpec === '58mm' ? 100 : 120;
+
+              return (
+                <div style={{ textAlign: 'center', margin: '6px 0', borderTop: '1.5px dashed #000', borderBottom: '1.5px dashed #000', padding: '6px 0' }}>
+                  <div style={{ fontSize: '11px', fontWeight: '900', marginBottom: '3px', letterSpacing: '0.2px', color: '#000' }}>
+                    {isUpiBill ? `📱 UPI PAYMENT (₹${upiPayAmount.toFixed(2)})` : `📱 SCAN & PAY VIA UPI (₹${upiPayAmount.toFixed(2)})`}
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', margin: '3px auto' }}>
+                    <QRCodeSVG
+                      value={upiQrUri}
+                      size={qrDimension}
+                      level="M"
+                      includeMargin={false}
+                    />
+                  </div>
+                  <div style={{ fontSize: '9px', fontWeight: 'bold', marginTop: '3px', color: '#000' }}>
+                    Scan with GPay • PhonePe • Paytm • BHIM
+                  </div>
+                  <div style={{ fontSize: '8.5px', fontWeight: '600', color: '#222', marginTop: '1px' }}>
+                    UPI: {effectiveUpiId}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* UNIQUE BILL BARCODE FOR RETURN / SCAN */}
             <div style={{ textAlign: 'center', margin: '6px 0 3px 0', borderTop: '1px dashed #000', paddingTop: '5px' }}>

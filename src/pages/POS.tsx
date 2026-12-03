@@ -66,6 +66,125 @@ const cleanPhone = (val: string) => {
   return digits.slice(-10);
 };
 
+function CartQtyInput({
+  value,
+  onChangeQty,
+  title
+}: {
+  value: number;
+  onChangeQty: (val: number) => void;
+  title?: string;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      value={draft}
+      onFocus={(e) => {
+        setFocused(true);
+        e.target.select();
+      }}
+      onChange={(e) => {
+        const cleaned = e.target.value.replace(/[^0-9.]/g, '');
+        setDraft(cleaned);
+        const parsed = parseFloat(cleaned);
+        if (!isNaN(parsed) && parsed > 0 && !cleaned.endsWith('.')) {
+          onChangeQty(parsed);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = parseFloat(draft);
+        if (!isNaN(parsed) && parsed > 0) {
+          const rounded = Math.round(parsed * 1000) / 1000;
+          onChangeQty(rounded);
+          setDraft(String(rounded));
+        } else {
+          setDraft(String(value));
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+      className="w-16 h-8 text-center text-sm font-black bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary select-all"
+      title={title}
+    />
+  );
+}
+
+function CartGramsInput({
+  currentKg,
+  onSetGrams
+}: {
+  currentKg: number;
+  onSetGrams: (grams: number) => void;
+}) {
+  const currentGrams = Math.round((Number(currentKg) || 0) * 1000);
+  const [draft, setDraft] = useState(String(currentGrams));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(Math.round((Number(currentKg) || 0) * 1000)));
+    }
+  }, [currentKg, focused]);
+
+  return (
+    <div className="relative flex items-center" title="Direct entry in grams (e.g. 250, 500, 1500)">
+      <input
+        type="text"
+        inputMode="decimal"
+        value={draft}
+        onFocus={(e) => {
+          setFocused(true);
+          e.target.select();
+        }}
+        onChange={(e) => {
+          const cleaned = e.target.value.replace(/[^0-9.]/g, '');
+          setDraft(cleaned);
+          const parsed = parseFloat(cleaned);
+          if (!isNaN(parsed) && parsed > 0 && !cleaned.endsWith('.')) {
+            onSetGrams(parsed);
+          }
+        }}
+        onBlur={() => {
+          setFocused(false);
+          const parsed = parseFloat(draft);
+          if (!isNaN(parsed) && parsed > 0) {
+            onSetGrams(parsed);
+            setDraft(String(Math.round(parsed)));
+          } else {
+            setDraft(String(Math.round((Number(currentKg) || 0) * 1000)));
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+        placeholder="gm"
+        className="w-20 h-7 pl-2 pr-6 text-xs font-black bg-background text-foreground border border-primary/40 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary"
+      />
+      <span className="absolute right-1.5 text-[10px] font-bold text-muted-foreground pointer-events-none">
+        gm
+      </span>
+    </div>
+  );
+}
+
 export default function POS() {
   const { shopData } = useAuth();
 
@@ -100,11 +219,6 @@ export default function POS() {
   const [showMobileCart, setShowMobileCart] = useState(false);
   const [discountType, setDiscountType] = useState<'flat' | 'percent'>('flat');
   const [discountValue, setDiscountValue] = useState('');
-  const [whatsappStatusBanner, setWhatsappStatusBanner] = useState<{
-    type: 'loading' | 'success' | 'error';
-    message: string;
-    waFallbackUrl?: string;
-  } | null>(null);
   const [floatingNotification, setFloatingNotification] = useState('');
   const [liveWaStatus, setLiveWaStatus] = useState<string>('DISCONNECTED');
   const isMountedRef = useRef(true);
@@ -299,49 +413,21 @@ export default function POS() {
     });
   };
 
-  const dispatchWhatsAppBill = async (phone: string, text: string, txId: string, retryCount = 0) => {
+  const dispatchWhatsAppBill = async (phone: string, text: string, txId: string) => {
     const cleanPh = phone.replace(/[^0-9]/g, '').slice(-10);
     if (cleanPh.length !== 10) return;
 
-    if (isMountedRef.current) {
-      setWhatsappStatusBanner({
-        type: 'loading',
-        message: retryCount > 0
-          ? `Retrying WhatsApp bill (attempt ${retryCount + 1})...`
-          : `Sending WhatsApp bill to +91 ${cleanPh}...`
-      });
-    }
-
     try {
       await api.whatsapp.sendBill(cleanPh, text, txId.slice(0, 8), shopData?.shopId);
-      const successMsg = `WhatsApp bill sent to +91 ${cleanPh}! ✅`;
+      const successMsg = `WhatsApp bill sent (+91 ${cleanPh})! ✅`;
       if (isMountedRef.current) {
-        setWhatsappStatusBanner({
-          type: 'success',
-          message: successMsg
-        });
         setFloatingNotification(successMsg);
         setTimeout(() => {
           if (isMountedRef.current) setFloatingNotification('');
-        }, 7000);
-        setTimeout(() => {
-          if (isMountedRef.current) setWhatsappStatusBanner(null);
-        }, 6000);
+        }, 5000);
       }
     } catch (err: any) {
-      const errReason = err?.message || 'WhatsApp bot is disconnected or disabled';
-      console.warn('WhatsApp auto-send error:', errReason);
-      const waFallbackUrl = `https://wa.me/91${cleanPh}?text=${encodeURIComponent(text)}`;
-      if (isMountedRef.current) {
-        setWhatsappStatusBanner({
-          type: 'error',
-          message: `WhatsApp auto-send failed (${errReason}).`,
-          waFallbackUrl
-        });
-        setTimeout(() => {
-          if (isMountedRef.current) setWhatsappStatusBanner(prev => (prev?.waFallbackUrl === waFallbackUrl ? null : prev));
-        }, 12000);
-      }
+      console.warn('WhatsApp auto-send (silent background dispatch):', err?.message);
     }
   };
 
@@ -890,6 +976,27 @@ export default function POS() {
     }));
   };
 
+  const addWeightQty = (id: string, addKg: number) => {
+    setCart(prev => prev.map(item => {
+      if (item.id === id) {
+        const nextQty = Math.round((Number(item.qty || 0) + addKg) * 1000) / 1000;
+        if (nextQty <= 0) return item;
+        const pricing = resolveEffectivePricing(item, nextQty);
+        setLastAddedId(id);
+        playAddSound();
+        setLastAddedInfo({
+          id: item.id,
+          name: item.name,
+          price: Number(pricing.sellingPrice || item.sellingPrice || 0),
+          qty: nextQty,
+          time: Date.now()
+        });
+        return { ...item, qty: nextQty, sellingPrice: pricing.sellingPrice, rateType: pricing.rateType };
+      }
+      return item;
+    }));
+  };
+
   const openWeightCalculator = (item: CartItem) => {
     setWeightModalItem(item);
     setWeightMode('weight');
@@ -1314,24 +1421,17 @@ export default function POS() {
         playSoundboxAlert(total, paymentMethod);
       }
 
-      // Auto-send WhatsApp bill after configured delay if customer phone is provided (10 digits).
-      // Each bill schedules its own independent timer so rapid back-to-back checkouts never drop earlier bills.
+      // Auto-send WhatsApp bill silently after configured delay if customer phone is provided (10 digits).
       const billDelay = Math.max(0, Number((shopData as any)?.settings?.billDelaySeconds ?? 5));
       if (canAccess('whatsapp_bills') && phoneToSend.length === 10) {
         const billMsg = buildWhatsAppBillText(txId, total, phoneToSend, [...cart], discountAmount, paymentMethod, nameToSend);
         if (billDelay === 0) {
           dispatchWhatsAppBill(phoneToSend, billMsg, txId);
         } else {
-          setWhatsappStatusBanner({
-            type: 'loading',
-            message: `Sending WhatsApp bill to +91 ${phoneToSend} in ${billDelay}s...`
-          });
           setTimeout(() => {
             dispatchWhatsAppBill(phoneToSend, billMsg, txId);
           }, billDelay * 1000);
         }
-      } else {
-        setWhatsappStatusBanner(null);
       }
 
       // Clear cart on success
@@ -1508,7 +1608,7 @@ export default function POS() {
   };
 
   return (
-    <div className="flex flex-col md:flex-row h-full gap-6 relative print:block print:h-auto print:gap-0">
+    <div className="flex flex-col md:flex-row h-full min-h-0 gap-4 relative print:block print:h-auto print:gap-0">
       {/* Non-blocking Checkout Success Toast */}
       {checkoutToast && (
         <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[9999] max-w-md w-[92%] sm:w-auto bg-slate-900/95 backdrop-blur-md text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 border border-emerald-500/40 animate-in slide-in-from-top-4 fade-in duration-300 print:hidden">
@@ -1546,44 +1646,7 @@ export default function POS() {
         </div>
       )}
 
-      {/* Live WhatsApp Dispatch Status / Fallback Banner */}
-      {whatsappStatusBanner && !floatingNotification && (
-        <div
-          className={`fixed bottom-5 right-5 z-[9998] max-w-md w-[92%] sm:w-auto px-4 py-3 rounded-2xl shadow-2xl border flex items-center gap-3 animate-in slide-in-from-bottom-4 duration-200 print:hidden ${
-            whatsappStatusBanner.type === 'error'
-              ? 'bg-amber-600 text-white border-amber-400'
-              : whatsappStatusBanner.type === 'success'
-              ? 'bg-emerald-600 text-white border-emerald-400'
-              : 'bg-slate-900 text-white border-slate-700'
-          }`}
-        >
-          {whatsappStatusBanner.type === 'loading' ? (
-            <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-          ) : whatsappStatusBanner.type === 'error' ? (
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-          )}
-          <div className="text-xs font-semibold flex-1">{whatsappStatusBanner.message}</div>
-          {whatsappStatusBanner.waFallbackUrl && (
-            <a
-              href={whatsappStatusBanner.waFallbackUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-2.5 py-1 rounded-lg bg-white text-amber-800 font-bold text-[11px] hover:bg-amber-50 shrink-0"
-            >
-              Send Now
-            </a>
-          )}
-          <button
-            type="button"
-            onClick={() => setWhatsappStatusBanner(null)}
-            className="text-white/80 hover:text-white p-0.5"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+
 
       {/* Floating Stock Limit Warning Notification */}
       {stockWarning && (
@@ -2219,14 +2282,14 @@ export default function POS() {
       {/* Cart Section (Sidebar on Desktop, Full Overlay on Mobile) */}
       <div className={`
         fixed inset-0 z-[120] bg-background text-foreground flex flex-col print:hidden
-        md:static md:w-[380px] lg:w-[420px] md:bg-card md:text-card-foreground md:rounded-2xl md:border md:shadow-sm md:h-full md:overflow-hidden md:z-auto shrink-0
+        md:static md:w-[430px] lg:w-[470px] xl:w-[500px] md:bg-card md:text-card-foreground md:rounded-2xl md:border md:shadow-sm md:h-full md:min-h-0 md:overflow-hidden md:z-auto shrink-0
         transition-transform duration-300 ease-in-out
         ${showMobileCart ? 'translate-y-0' : 'translate-y-full md:translate-y-0'}
       `}>
         {/* Mobile Header for Cart Overlay */}
-        <div className="md:hidden p-4 border-b border-border bg-card flex items-center justify-between shadow-xs">
+        <div className="md:hidden px-4 py-3 border-b border-border bg-card flex items-center justify-between shadow-xs">
           <h2 className="font-bold text-xl flex items-center gap-2">
-            <ShoppingCart className="h-6 w-6 text-primary" /> Current Bill ({cart.reduce((s, i) => s + i.qty, 0)})
+            <ShoppingCart className="h-6 w-6 text-primary" /> Current Bill ({cart.length})
           </h2>
           <div className="flex items-center gap-2">
             {lastBill && (
@@ -2246,9 +2309,14 @@ export default function POS() {
         </div>
 
         {/* Desktop Header */}
-        <div className="hidden md:flex p-4 border-b bg-muted/30 rounded-t-xl items-center justify-between">
+        <div className="hidden md:flex px-4 py-2.5 border-b bg-muted/30 rounded-t-xl items-center justify-between shrink-0">
           <h2 className="font-bold text-lg flex items-center gap-2">
-            <ShoppingCart className="h-5 w-5" /> Current Bill
+            <ShoppingCart className="h-5 w-5 text-primary" /> Current Bill
+            {cart.length > 0 && (
+              <span className="text-xs font-black bg-primary/15 text-primary px-2 py-0.5 rounded-full">
+                {cart.length} {cart.length === 1 ? 'item' : 'items'}
+              </span>
+            )}
           </h2>
           <div className="flex items-center gap-2">
             {lastBill && (
@@ -2262,7 +2330,7 @@ export default function POS() {
                 <Printer className="h-3.5 w-3.5" /> Print Last Bill
               </Button>
             )}
-            <Button variant="ghost" size="sm" onClick={() => setCart([])} disabled={cart.length === 0}>
+            <Button variant="ghost" size="sm" className="h-8" onClick={() => setCart([])} disabled={cart.length === 0}>
               Clear
             </Button>
           </div>
@@ -2270,9 +2338,9 @@ export default function POS() {
 
         {/* Live Feedback: Just Added Item Confirmation Banner */}
         {lastAddedInfo && (
-          <div className="mx-3 my-2 px-3 py-2 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-400 dark:border-emerald-700/80 rounded-xl flex items-center justify-between text-xs animate-in slide-in-from-top-2 duration-300 shadow-xs shrink-0">
+          <div className="mx-3 mt-2 mb-1 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-400 dark:border-emerald-700/80 rounded-xl flex items-center justify-between text-xs animate-in slide-in-from-top-2 duration-300 shadow-xs shrink-0">
             <div className="flex items-center gap-2 overflow-hidden">
-              <span className="flex h-2.5 w-2.5 rounded-full bg-emerald-500 animate-ping shrink-0" />
+              <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-ping shrink-0" />
               <span className="font-bold text-emerald-900 dark:text-emerald-100 truncate">
                 ✓ Added: <strong>{lastAddedInfo.name}</strong>
               </span>
@@ -2281,12 +2349,12 @@ export default function POS() {
               </span>
             </div>
             <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap ml-2 shrink-0">
-              {cart.reduce((s, i) => s + i.qty, 0)} in Bill
+              {cart.length} {cart.length === 1 ? 'item' : 'items'}
             </span>
           </div>
         )}
 
-        <div ref={cartContainerRef} className="flex-1 overflow-y-auto p-4 space-y-4 overscroll-contain">
+        <div ref={cartContainerRef} className="flex-1 min-h-0 overflow-y-auto px-3.5 py-2.5 space-y-2.5 overscroll-contain">
           {cart.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-muted-foreground space-y-2 py-12">
               <ShoppingCart className="h-12 w-12 opacity-20" />
@@ -2326,16 +2394,16 @@ export default function POS() {
                   <div 
                     key={item.id} 
                     id={`cart-item-${item.id}`} 
-                    className={`flex flex-col border-b border-border/70 pb-3 gap-1.5 transition-all duration-300 ${
+                    className={`flex flex-col border-b border-border/70 pb-2.5 gap-1.5 transition-all duration-300 ${
                       isRecentlyAdded 
-                        ? 'bg-emerald-500/15 dark:bg-emerald-500/20 border-emerald-500 ring-2 ring-emerald-500/40 rounded-xl p-2.5 shadow-sm' 
+                        ? 'bg-emerald-500/15 dark:bg-emerald-500/20 border-emerald-500 ring-2 ring-emerald-500/40 rounded-xl p-2 shadow-sm' 
                         : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <div className="flex-1 pr-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <p className="font-bold text-sm leading-tight text-foreground">{item.name}</p>
+                          <p className="font-bold text-[15px] leading-tight text-foreground">{item.name}</p>
                           {isRecentlyAdded && (
                             <span className="text-[10px] bg-emerald-600 text-white font-bold px-1.5 py-0.5 rounded shadow-xs animate-pulse">
                               ✨ Just Added
@@ -2372,26 +2440,22 @@ export default function POS() {
                       )}
                     </div>
 
-                    <div className="flex flex-col items-end gap-1.5">
-                      <p className="font-black text-sm text-foreground">₹{lineTotal.toFixed(2)}</p>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <p className="font-black text-base text-foreground">₹{lineTotal.toFixed(2)}</p>
                       <div className="flex items-center gap-1 bg-muted rounded-xl p-1 border border-border/40">
-                        <Button variant="ghost" size="icon" className="h-7 w-7 rounded-lg active:scale-90" onClick={() => updateQty(item.id, -1)}>
+                        <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg active:scale-90" onClick={() => updateQty(item.id, -1)}>
                           <Minus className="h-3.5 w-3.5" />
                         </Button>
-                        <input
-                          type="number"
-                          step={itemIsWeight ? "0.05" : "1"}
-                          min="0.01"
+                        <CartQtyInput
                           value={item.qty}
-                          onChange={(e) => setExactQty(item.id, parseFloat(e.target.value) || 0)}
-                          className="w-14 h-7 text-center text-xs font-black bg-background text-foreground border border-border rounded-md focus:outline-none focus:ring-1 focus:ring-primary select-all"
-                          title="Click to type exact weight or quantity"
+                          onChangeQty={(val) => setExactQty(item.id, val)}
+                          title="Click to type exact weight (kg) or quantity directly"
                         />
                         <Button 
                           variant="ghost" 
                           size="icon" 
                           disabled={isMaxStockReached}
-                          className={`h-7 w-7 rounded-lg active:scale-90 ${
+                          className={`h-8 w-8 rounded-lg active:scale-90 ${
                             isMaxStockReached 
                               ? 'opacity-35 cursor-not-allowed text-muted-foreground' 
                               : 'text-primary hover:bg-primary/10'
@@ -2401,67 +2465,59 @@ export default function POS() {
                         >
                           <Plus className="h-3.5 w-3.5" />
                         </Button>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 rounded-lg text-rose-500 hover:bg-rose-500/10 active:scale-90" onClick={() => removeItem(item.id)}>
+                        <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-rose-500 hover:bg-rose-500/10 active:scale-90" onClick={() => removeItem(item.id)}>
                           <Trash className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </div>
                   </div>
 
-                  {/* High-Contrast Quick Weight Chips for Loose / Weight Items (Sugar, Peanuts, Rice, Dal etc.) */}
+                  {/* Cumulative Quick Add Weight Chips (+100g, +250g, +500g, +1 kg) + Direct Grams Entry */}
                   {itemIsWeight && (
                     <div className="flex items-center gap-1.5 flex-wrap pt-1">
                       <button
                         type="button"
-                        onClick={() => setExactQty(item.id, 0.1)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-black border transition-all cursor-pointer ${
-                          Math.abs(item.qty - 0.1) < 0.001 
-                            ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm ring-2 ring-emerald-500/30' 
-                            : 'bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 border-zinc-300 dark:border-zinc-700 shadow-2xs'
-                        }`}
+                        onClick={() => addWeightQty(item.id, 0.1)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-black border bg-zinc-100 dark:bg-zinc-800 hover:bg-emerald-600 hover:text-white hover:border-emerald-700 text-zinc-900 dark:text-zinc-100 border-zinc-300 dark:border-zinc-700 shadow-2xs transition-all active:scale-95 cursor-pointer"
+                        title="Add 100 gm to current weight"
                       >
-                        100g
+                        +100g
                       </button>
                       <button
                         type="button"
-                        onClick={() => setExactQty(item.id, 0.25)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-black border transition-all cursor-pointer ${
-                          Math.abs(item.qty - 0.25) < 0.001 
-                            ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm ring-2 ring-emerald-500/30' 
-                            : 'bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 border-zinc-300 dark:border-zinc-700 shadow-2xs'
-                        }`}
+                        onClick={() => addWeightQty(item.id, 0.25)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-black border bg-zinc-100 dark:bg-zinc-800 hover:bg-emerald-600 hover:text-white hover:border-emerald-700 text-zinc-900 dark:text-zinc-100 border-zinc-300 dark:border-zinc-700 shadow-2xs transition-all active:scale-95 cursor-pointer"
+                        title="Add 250 gm to current weight"
                       >
-                        250g
+                        +250g
                       </button>
                       <button
                         type="button"
-                        onClick={() => setExactQty(item.id, 0.5)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-black border transition-all cursor-pointer ${
-                          Math.abs(item.qty - 0.5) < 0.001 
-                            ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm ring-2 ring-emerald-500/30' 
-                            : 'bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 border-zinc-300 dark:border-zinc-700 shadow-2xs'
-                        }`}
+                        onClick={() => addWeightQty(item.id, 0.5)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-black border bg-zinc-100 dark:bg-zinc-800 hover:bg-emerald-600 hover:text-white hover:border-emerald-700 text-zinc-900 dark:text-zinc-100 border-zinc-300 dark:border-zinc-700 shadow-2xs transition-all active:scale-95 cursor-pointer"
+                        title="Add 500 gm to current weight"
                       >
-                        500g
+                        +500g
                       </button>
                       <button
                         type="button"
-                        onClick={() => setExactQty(item.id, 1)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-black border transition-all cursor-pointer ${
-                          Math.abs(item.qty - 1) < 0.001 
-                            ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm ring-2 ring-emerald-500/30' 
-                            : 'bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 border-zinc-300 dark:border-zinc-700 shadow-2xs'
-                        }`}
+                        onClick={() => addWeightQty(item.id, 1)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-black border bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-600 hover:text-white text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700 shadow-2xs transition-all active:scale-95 cursor-pointer"
+                        title="Add 1 kg to current weight (1kg → 2kg → 3kg)"
                       >
-                        1 kg
+                        +1 kg
                       </button>
+                      <CartGramsInput
+                        currentKg={item.qty}
+                        onSetGrams={(grams) => setExactQty(item.id, Math.max(0.001, Math.round((grams / 1000) * 1000) / 1000))}
+                      />
                       <button
                         type="button"
                         onClick={() => openWeightCalculator(item)}
                         className="ml-auto px-2.5 py-1 rounded-lg text-xs font-black bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-700 shadow-xs flex items-center gap-1 cursor-pointer"
                         title="Open Weight & Rupees Calculator"
                       >
-                        ⚖️ Weight / ₹ Rupees
+                        ⚖️ ₹ Calc
                       </button>
                     </div>
                   )}
@@ -2514,63 +2570,56 @@ export default function POS() {
           )}
         </div>
 
-        <div className="p-4 border-t border-border bg-card md:bg-muted/10 md:rounded-b-xl space-y-3 shrink-0 pb-safe shadow-[0_-4px_10px_rgba(0,0,0,0.05)] md:shadow-none">
+        <div className="px-3.5 py-2.5 border-t border-border bg-card md:bg-muted/10 md:rounded-b-xl space-y-2 shrink-0 pb-safe shadow-[0_-4px_10px_rgba(0,0,0,0.05)] md:shadow-none">
           {/* Customer Details Box: Name + Phone with Instant Auto-suggest */}
           {selectedCustomer ? (
-            <div className="flex flex-col gap-1.5 pb-2.5 border-b border-zinc-200 dark:border-zinc-800">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-                  <UserCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  Selected Customer
-                </span>
+            <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-bold text-xs text-emerald-950 dark:text-emerald-100 leading-tight flex items-center gap-1 truncate">
+                  <UserCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                  {selectedCustomer.name}
+                </p>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono pl-4">
+                  +91 {cleanPhone(selectedCustomer.phone)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {Number(selectedCustomer.balance || 0) > 0 ? (
+                  <span className="text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-950/70 px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800">
+                    Due: ₹{Number(selectedCustomer.balance).toFixed(0)}
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/50 px-1.5 py-0.5 rounded">
+                    ₹0
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={handleClearCustomer}
-                  className="text-[11px] font-semibold text-rose-500 hover:text-rose-600 hover:underline flex items-center gap-0.5"
+                  className="text-[11px] font-semibold text-rose-500 hover:text-rose-600 hover:underline flex items-center"
                   title="Change or remove customer"
                 >
-                  <X className="h-3 w-3" /> Change
+                  <X className="h-3.5 w-3.5" />
                 </button>
-              </div>
-              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between">
-                <div>
-                  <p className="font-bold text-sm text-emerald-950 dark:text-emerald-100 leading-tight">
-                    {selectedCustomer.name}
-                  </p>
-                  <p className="text-xs text-emerald-700 dark:text-emerald-300 font-mono">
-                    +91 {cleanPhone(selectedCustomer.phone)}
-                  </p>
-                </div>
-                <div className="text-right">
-                  {Number(selectedCustomer.balance || 0) > 0 ? (
-                    <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-950/70 px-2 py-0.5 rounded-md border border-rose-200 dark:border-rose-800 block">
-                      Udhar Due: ₹{Number(selectedCustomer.balance).toFixed(2)}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/50 px-2 py-0.5 rounded-md block">
-                      Balance Clear (₹0)
-                    </span>
-                  )}
-                </div>
               </div>
             </div>
           ) : (
-            <div ref={customerDropdownRef} className="relative flex flex-col gap-2 p-3 rounded-2xl bg-white dark:bg-zinc-900 border-2 border-zinc-200 dark:border-zinc-700 shadow-xs">
+            <div ref={customerDropdownRef} className="relative flex flex-col gap-1.5 p-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-2xs">
               <div className="flex justify-between items-center">
-                <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
-                  <User className="h-3.5 w-3.5 text-primary" />
-                  Customer Details (Name or Mobile)
+                <span className="text-[11px] font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-1">
+                  <User className="h-3 w-3 text-primary" />
+                  Customer (Name / Mobile)
                 </span>
                 {customerPhone ? (
-                  <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold ${customerPhone.length === 10 ? 'bg-green-100 text-green-700 dark:bg-green-950 dark:text-green-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600'}`}>
+                  <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full font-bold ${customerPhone.length === 10 ? 'bg-green-100 text-green-700 dark:bg-green-950 dark:text-green-300' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600'}`}>
                     {customerPhone.length}/10
                   </span>
                 ) : (
-                  <span className="text-[10px] text-zinc-500 font-medium">Optional</span>
+                  <span className="text-[10px] text-zinc-400 font-medium">Optional</span>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 {/* Customer Name */}
                 <div className="relative">
                   <Input 
@@ -2582,13 +2631,13 @@ export default function POS() {
                       setShowCustomerSuggestions(true);
                     }}
                     onFocus={() => setShowCustomerSuggestions(true)}
-                    className="h-10 text-xs sm:text-sm bg-white text-zinc-950 font-medium border-2 border-zinc-300 dark:border-zinc-400 focus:border-primary shadow-xs rounded-xl placeholder:text-zinc-400"
+                    className="h-8.5 text-xs bg-white text-zinc-950 font-medium border border-zinc-300 dark:border-zinc-500 focus:border-primary rounded-lg placeholder:text-zinc-400"
                   />
                 </div>
 
                 {/* Customer Mobile */}
                 <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-zinc-500 select-none">
+                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-zinc-500 select-none">
                     +91
                   </span>
                   <Input 
@@ -2602,7 +2651,7 @@ export default function POS() {
                       setShowCustomerSuggestions(true);
                     }}
                     onFocus={() => setShowCustomerSuggestions(true)}
-                    className="h-10 pl-10 text-xs sm:text-sm bg-white text-zinc-950 font-bold border-2 border-zinc-300 dark:border-zinc-400 focus:border-primary shadow-xs rounded-xl font-mono tracking-wider placeholder:text-zinc-400"
+                    className="h-8.5 pl-9 text-xs bg-white text-zinc-950 font-bold border border-zinc-300 dark:border-zinc-500 focus:border-primary rounded-lg font-mono tracking-tight placeholder:text-zinc-400"
                   />
                 </div>
               </div>
@@ -2660,20 +2709,21 @@ export default function POS() {
             </div>
           )}
 
-          <div className="flex flex-col gap-2 pb-2 border-b border-zinc-200 dark:border-zinc-800">
-            <label className="text-xs font-medium text-muted-foreground">Discount</label>
-            <div className="flex gap-2">
+          {/* Compact Discount + Subtotal Row */}
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-zinc-200 dark:border-zinc-800">
+            <div className="flex items-center gap-1">
+              <span className="text-[11px] font-semibold text-muted-foreground mr-0.5">Disc:</span>
               <Button 
                 variant={discountType === 'flat' ? 'default' : 'outline'}
                 onClick={() => setDiscountType('flat')}
-                className="w-12 h-10 px-0"
+                className="w-7 h-7 px-0 text-xs"
               >
                 ₹
               </Button>
               <Button 
                 variant={discountType === 'percent' ? 'default' : 'outline'}
                 onClick={() => setDiscountType('percent')}
-                className="w-12 h-10 px-0"
+                className="w-7 h-7 px-0 text-xs"
               >
                 %
               </Button>
@@ -2683,67 +2733,61 @@ export default function POS() {
                 min="0"
                 value={discountValue}
                 onChange={(e) => setDiscountValue(e.target.value)}
-                className="h-10 flex-1 text-base bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-950 dark:text-zinc-50"
+                className="h-7 w-16 text-xs font-bold bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-950 dark:text-zinc-50"
               />
+            </div>
+
+            <div className="text-right text-xs">
+              <span className="text-muted-foreground mr-1">Subtotal:</span>
+              <span className="font-bold text-foreground">₹{subtotal.toFixed(2)}</span>
+              {discountAmount > 0 && (
+                <span className="ml-1.5 text-green-600 dark:text-green-400 font-bold">
+                  (-₹{discountAmount.toFixed(0)})
+                </span>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center justify-between text-sm">
-            <span className="text-muted-foreground">Subtotal</span>
-            <span className="font-medium">₹{subtotal.toFixed(2)}</span>
-          </div>
-          {discountAmount > 0 && (
-            <div className="flex items-center justify-between text-sm text-green-600 dark:text-green-400 font-medium">
-              <span>Discount</span>
-              <span>-₹{discountAmount.toFixed(2)}</span>
-            </div>
-          )}
-          <div className="flex items-center justify-between text-lg font-bold pt-1 border-t">
+          <div className="flex items-center justify-between text-lg font-black">
             <span>Total</span>
-            <span className="text-primary">₹{total.toFixed(2)}</span>
+            <span className="text-primary text-xl">₹{total.toFixed(2)}</span>
           </div>
 
           {/* Quick Cash Given & Change Helper right in Cart */}
           {cart.length > 0 && total > 0 && (
-            <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-emerald-950 dark:text-emerald-200 flex items-center gap-1">
-                  <Coins className="h-3.5 w-3.5 text-emerald-600" /> Cash Tendered:
+            <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5">
+              <Coins className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+              <div className="relative flex-1 min-w-0">
+                <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-bold text-zinc-500">₹</span>
+                <Input
+                  type="number"
+                  placeholder={`Cash e.g. ${quickCashSuggestions[0] || Math.ceil(total)}`}
+                  value={cartCashReceived}
+                  onChange={(e) => setCartCashReceived(e.target.value)}
+                  className="h-7.5 pl-5 text-xs font-black bg-white text-zinc-950 border-emerald-300 dark:border-emerald-700"
+                />
+              </div>
+              {quickCashSuggestions.slice(0, 2).map(amt => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => setCartCashReceived(amt.toString())}
+                  className="text-[10px] font-bold px-2 h-7.5 rounded-lg bg-white dark:bg-card border border-emerald-400/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 shrink-0"
+                >
+                  ₹{amt}
+                </button>
+              ))}
+              {parseFloat(cartCashReceived) > 0 && parseFloat(cartCashReceived) >= total && (
+                <span className="text-[10px] font-black text-emerald-800 dark:text-emerald-200 bg-emerald-200/80 dark:bg-emerald-900/80 px-1.5 py-1 rounded-md shrink-0">
+                  Chg: ₹{(parseFloat(cartCashReceived) - total).toFixed(0)}
                 </span>
-                {parseFloat(cartCashReceived) > 0 && parseFloat(cartCashReceived) >= total && (
-                  <span className="text-xs font-black text-emerald-700 dark:text-emerald-300 bg-emerald-200/80 dark:bg-emerald-900/80 px-2 py-0.5 rounded-md">
-                    Change: ₹{(parseFloat(cartCashReceived) - total).toFixed(2)}
-                  </span>
-                )}
-              </div>
-              <div className="flex gap-1.5">
-                <div className="relative flex-1">
-                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-zinc-500">₹</span>
-                  <Input
-                    type="number"
-                    placeholder={`e.g. ${quickCashSuggestions[0] || 3000}`}
-                    value={cartCashReceived}
-                    onChange={(e) => setCartCashReceived(e.target.value)}
-                    className="h-8 pl-6 text-xs font-black bg-white text-zinc-950 border-emerald-300 dark:border-emerald-700"
-                  />
-                </div>
-                {quickCashSuggestions.slice(0, 2).map(amt => (
-                  <button
-                    key={amt}
-                    type="button"
-                    onClick={() => setCartCashReceived(amt.toString())}
-                    className="text-[10px] font-bold px-2 h-8 rounded-lg bg-white dark:bg-card border border-emerald-400/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100"
-                  >
-                    ₹{amt}
-                  </button>
-                ))}
-              </div>
+              )}
             </div>
           )}
 
-          <div className="pt-2">
+          <div>
             <Button 
-              className="w-full h-13 text-base font-bold shadow-md bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl active:scale-98 transition-transform" 
+              className="w-full h-11 text-base font-bold shadow-md bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl active:scale-98 transition-transform" 
               disabled={cart.length === 0 || checkoutLoading}
               onClick={() => {
                 setSplitAmounts({ cash: total, upi: 0, udhar: 0 });

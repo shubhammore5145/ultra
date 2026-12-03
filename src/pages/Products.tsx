@@ -24,7 +24,9 @@ import {
   Sparkles,
   Trash2,
   Tag,
-  FolderPlus
+  FolderPlus,
+  Package,
+  Layers
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -63,6 +65,7 @@ export default function Products() {
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [newCategoryInput, setNewCategoryInput] = useState('');
   const [categorySuccessMsg, setCategorySuccessMsg] = useState('');
+  const [showAllCategories, setShowAllCategories] = useState(false);
   const [customCategories, setCustomCategories] = useState<string[]>(() => {
     const saved = getShopJson<string[]>('martgpt_custom_categories', [], shopData?.shopId);
     return Array.isArray(saved) ? saved : [];
@@ -195,6 +198,40 @@ export default function Products() {
     return Array.from(set).sort();
   }, [products, customCategories]);
 
+  // Compute exact product counts per category
+  const categoryStats = useMemo(() => {
+    const countsMap: Record<string, number> = {};
+    categories.forEach(c => {
+      countsMap[c] = 0;
+    });
+
+    let uncategorizedCount = 0;
+    let totalStockUnits = 0;
+
+    if (Array.isArray(products)) {
+      products.forEach(p => {
+        totalStockUnits += Number(p.stock || 0);
+        const cat = (p.category || '').trim();
+        if (!cat) {
+          uncategorizedCount++;
+        } else {
+          countsMap[cat] = (countsMap[cat] || 0) + 1;
+        }
+      });
+    }
+
+    const sortedCategories = Object.entries(countsMap)
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+    return {
+      countsMap,
+      uncategorizedCount,
+      sortedCategories,
+      totalStockUnits
+    };
+  }, [products, categories]);
+
   const handleCreateCategory = (catName?: string) => {
     const targetName = (catName || newCategoryInput).trim();
     if (!targetName) return;
@@ -246,7 +283,11 @@ export default function Products() {
         }
       }
       
-      const matchesCategory = selectedCategory === 'all' || p.category === selectedCategory;
+      const matchesCategory =
+        selectedCategory === 'all' ||
+        (selectedCategory === '__uncategorized__'
+          ? !(p.category || '').trim()
+          : p.category === selectedCategory);
       return matchesSearch && matchesCategory;
     });
   }, [products, searchTerm, selectedCategory]);
@@ -525,6 +566,150 @@ export default function Products() {
         </div>
       </div>
 
+      {/* Total Products & Category-Wise Count Summary */}
+      <div className="rounded-xl border bg-card text-card-foreground shadow-sm p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-primary/10 border border-primary/20">
+              <Package className="h-5 w-5 text-primary shrink-0" />
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground leading-none">
+                  Total Products
+                </p>
+                <p className="text-xl font-black text-primary leading-tight mt-0.5">
+                  {products.length}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20">
+              <Layers className="h-5 w-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground leading-none">
+                  Total Categories
+                </p>
+                <p className="text-xl font-black text-indigo-600 dark:text-indigo-400 leading-tight mt-0.5">
+                  {categories.length}
+                </p>
+              </div>
+            </div>
+
+            {(selectedCategory !== 'all' || searchTerm.trim()) && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground leading-none">
+                    Showing
+                  </p>
+                  <p className="text-lg font-black text-emerald-600 dark:text-emerald-400 leading-tight mt-0.5">
+                    {filteredProducts.length}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {categoryStats.sortedCategories.length > 12 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowAllCategories(prev => !prev)}
+              className="text-xs font-bold text-primary"
+            >
+              {showAllCategories
+                ? 'Show Less'
+                : `Show All (${categoryStats.sortedCategories.length})`}
+            </Button>
+          )}
+        </div>
+
+        {/* Clickable Category Breakdown Pills */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedCategory('all');
+              setCurrentPage(1);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition-all cursor-pointer ${
+              selectedCategory === 'all'
+                ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                : 'bg-muted/50 text-foreground border-border hover:bg-muted'
+            }`}
+          >
+            <span>All Products</span>
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[11px] font-black ${
+                selectedCategory === 'all'
+                  ? 'bg-primary-foreground/20 text-primary-foreground'
+                  : 'bg-background text-primary border border-border'
+              }`}
+            >
+              {products.length}
+            </span>
+          </button>
+
+          {(showAllCategories
+            ? categoryStats.sortedCategories
+            : categoryStats.sortedCategories.slice(0, 12)
+          ).map((cat) => {
+            const isActive = selectedCategory === cat.name;
+            return (
+              <button
+                key={cat.name}
+                type="button"
+                onClick={() => {
+                  setSelectedCategory(isActive ? 'all' : cat.name);
+                  setCurrentPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-primary text-primary-foreground border-primary shadow-xs'
+                    : 'bg-background text-foreground border-border hover:border-primary/50 hover:bg-primary/5'
+                }`}
+              >
+                <span>{cat.name}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[11px] font-black ${
+                    isActive
+                      ? 'bg-primary-foreground/20 text-primary-foreground'
+                      : 'bg-primary/10 text-primary'
+                  }`}
+                >
+                  {cat.count}
+                </span>
+              </button>
+            );
+          })}
+
+          {categoryStats.uncategorizedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCategory(selectedCategory === '__uncategorized__' ? 'all' : '__uncategorized__');
+                setCurrentPage(1);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                selectedCategory === '__uncategorized__'
+                  ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                  : 'bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              <span>Uncategorized</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[11px] font-black ${
+                  selectedCategory === '__uncategorized__'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                {categoryStats.uncategorizedCount}
+              </span>
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Main Table Card */}
       <div className="rounded-xl border bg-card text-card-foreground shadow-sm overflow-hidden">
         {/* Search & Filter Toolbar */}
@@ -557,8 +742,15 @@ export default function Products() {
               >
                 <option value="all">All Categories ({products.length})</option>
                 {categories.map(c => (
-                  <option key={c} value={c}>{c}</option>
+                  <option key={c} value={c}>
+                    {c} ({categoryStats.countsMap[c] || 0})
+                  </option>
                 ))}
+                {categoryStats.uncategorizedCount > 0 && (
+                  <option value="__uncategorized__">
+                    Uncategorized ({categoryStats.uncategorizedCount})
+                  </option>
+                )}
               </select>
               <Button
                 type="button"

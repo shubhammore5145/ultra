@@ -1,5 +1,4 @@
 import type { DamagedItem, StockMovement, SalesReturn, CashCounterClosing } from '../types';
-import { getGreenApiConfig, checkGreenApiStatus, sendGreenApiMessage, logoutGreenApi } from './greenApi';
 import { parseAndValidateToken } from './tokenSecurity';
 import { idbSet } from './storage';
 import { getShopJson, setShopJson } from './shopStorage';
@@ -540,21 +539,6 @@ export const api = {
   whatsapp: {
     status: async (shopId?: string) => {
       const sid = shopId || getShopId();
-      const greenConf = getGreenApiConfig(sid || undefined);
-      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && !greenConf.idInstance.includes('@')) {
-        try {
-          const st = await checkGreenApiStatus(greenConf);
-          return {
-            status: st.isAuthorized ? 'CONNECTED' : (st.state === 'notAuthorized' ? 'NEEDS_QR' : 'DISCONNECTED'),
-            provider: 'green_api',
-            autoSendEnabled: true,
-            info: { phone: st.phone || '', pushname: st.pushname || 'Green API' },
-            error: st.isAuthorized ? null : st.message
-          };
-        } catch (e: any) {
-          console.warn('Green API status check error:', e.message);
-        }
-      }
       return fetchAPI('/whatsapp/status' + (sid ? `?shopId=${encodeURIComponent(sid)}` : ''), { method: 'GET' });
     },
     start: (shopId?: string) => {
@@ -563,14 +547,6 @@ export const api = {
     },
     logout: async (shopId?: string) => {
       const sid = shopId || getShopId();
-      const greenConf = getGreenApiConfig(sid || undefined);
-      if (greenConf.enabled && greenConf.idInstance) {
-        try {
-          await logoutGreenApi(greenConf);
-        } catch (e: any) {
-          console.warn('Green API logout error:', e.message);
-        }
-      }
       try {
         return await fetchAPI('/whatsapp/logout', { method: 'POST', body: JSON.stringify({ shopId: sid }) });
       } catch {
@@ -579,70 +555,17 @@ export const api = {
     },
     send: async (phone: string, message: string, shopId?: string) => {
       const sid = shopId || getShopId();
-      const greenConf = getGreenApiConfig(sid || undefined);
-      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && !greenConf.idInstance.includes('@')) {
-        const res = await sendGreenApiMessage(phone, message, greenConf);
-        if (res.success) {
-          return { success: true, message: 'Message sent via Green API', idMessage: res.idMessage };
-        }
-        console.warn('Direct Green API send failed, falling back to backend dispatcher:', res.error);
-      }
       return fetchAPI('/whatsapp/send', { method: 'POST', body: JSON.stringify({ phone, message, shopId: sid }) });
     },
     sendBill: async (phone: string, message: string, billNo?: string, shopId?: string) => {
       const sid = shopId || getShopId();
-      const greenConf = getGreenApiConfig(sid || undefined);
-      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && !greenConf.idInstance.includes('@')) {
-        const res = await sendGreenApiMessage(phone, message, greenConf);
-        if (res.success) {
-          return { success: true, message: `WhatsApp bill #${billNo || ''} sent to +91 ${phone} via Green API`, idMessage: res.idMessage };
-        }
-        console.warn('Direct Green API bill send failed, falling back to backend dispatcher:', res.error);
-      }
       return fetchAPI('/whatsapp/send-bill', { method: 'POST', body: JSON.stringify({ phone, message, billNo, shopId: sid }) });
     },
     sendBulkReminder: async (customers: any[], shopName?: string, shopId?: string) => {
       const sid = shopId || getShopId();
-      const greenConf = getGreenApiConfig(sid || undefined);
-      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && !greenConf.idInstance.includes('@')) {
-        const results = { total: customers.length, sent: 0, failed: 0, details: [] as any[] };
-        for (const c of customers) {
-          const cleanPh = String(c.phone || '').replace(/\D/g, '').slice(-10);
-          const bal = Number(c.balance ?? c.udhar ?? 0);
-          if (cleanPh.length !== 10 || bal <= 0) {
-            results.failed++;
-            results.details.push({
-              name: c.name,
-              phone: c.phone,
-              status: 'skipped',
-              reason: cleanPh.length !== 10 ? 'Invalid phone number' : 'Zero balance'
-            });
-            continue;
-          }
-          const msg = `🙏 *Hello ${c.name},*\n\nThis is a gentle reminder from *${shopName || 'our store'}*:\nYour outstanding udhar balance is *₹${bal.toFixed(2)}*.\nPlease clear the dues at your earliest convenience.\n\nThank you! 💐`;
-          const res = await sendGreenApiMessage(cleanPh, msg, greenConf);
-          if (res.success) {
-            results.sent++;
-            results.details.push({ name: c.name, phone: cleanPh, status: 'sent' });
-          } else {
-            results.failed++;
-            results.details.push({ name: c.name, phone: cleanPh, status: 'failed', error: res.error });
-          }
-          await new Promise(r => setTimeout(r, 600)); // anti-spam throttle
-        }
-        return results;
-      }
       return fetchAPI('/whatsapp/bulk-reminder', { method: 'POST', body: JSON.stringify({ customers, shopName, shopId: sid }) });
     },
     sendNightlySummary: async (data: { shopId?: string; targetPhone?: string; summaryText?: string }) => {
-      const sid = data.shopId || getShopId();
-      const greenConf = getGreenApiConfig(sid || undefined);
-      if (greenConf.enabled && greenConf.idInstance && greenConf.apiTokenInstance && data.targetPhone && data.summaryText) {
-        const res = await sendGreenApiMessage(data.targetPhone, data.summaryText, greenConf);
-        if (res.success) {
-          return { success: true, message: `Nightly summary sent to ${data.targetPhone} via Green API` };
-        }
-      }
       return fetchAPI('/whatsapp/nightly-summary', { method: 'POST', body: JSON.stringify(data) });
     }
   },

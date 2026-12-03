@@ -27,21 +27,11 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { api, getOfflineQueue, syncOfflineQueue } from '../lib/api';
 import { getShopJson, setShopJson, clearLegacyUnscopedCaches, resolveShopGstEnabled } from '../lib/shopStorage';
-import { 
-  getGreenApiConfig, 
-  saveGreenApiConfig, 
-  checkGreenApiStatus, 
-  getGreenApiQrCode, 
-  logoutGreenApi, 
-  sendGreenApiMessage 
-} from '../lib/greenApi';
-import type { GreenApiStatus } from '../lib/greenApi';
-
 // Modular Sub-components
 import { HardwareSettingsTab } from '../components/settings/HardwareSettingsTab';
 import type { HardwareSettingsState } from '../components/settings/HardwareSettingsTab';
 import { WhatsAppSettingsTab } from '../components/settings/WhatsAppSettingsTab';
-import type { GreenApiConfigState, WhatsAppTabSettingsState } from '../components/settings/WhatsAppSettingsTab';
+import type { WhatsAppTabSettingsState } from '../components/settings/WhatsAppSettingsTab';
 import { DataVaultSettingsTab } from '../components/settings/DataVaultSettingsTab';
 import { StaffPermissionsModal } from '../components/settings/StaffPermissionsModal';
 
@@ -97,20 +87,6 @@ export default function Settings() {
   const [testPhone, setTestPhone] = useState('');
   const [testSending, setTestSending] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
-
-  // Green API & Multi-Provider WhatsApp State
-  const [waProvider, setWaProvider] = useState<'green_api' | 'baileys'>('green_api');
-  const [greenConfig, setGreenConfig] = useState<GreenApiConfigState>({
-    idInstance: '',
-    apiTokenInstance: '',
-    apiUrl: 'https://api.green-api.com',
-    enabled: true
-  });
-  const [greenStatus, setGreenStatus] = useState<GreenApiStatus | null>(null);
-  const [checkingGreen, setCheckingGreen] = useState(false);
-  const [greenQrData, setGreenQrData] = useState<string | null>(null);
-  const [loadingGreenQr, setLoadingGreenQr] = useState(false);
-  const [savingGreen, setSavingGreen] = useState(false);
 
   // WhatsApp Summary & Bill Settings
   const [whatsappSettings, setWhatsappSettings] = useState<WhatsAppTabSettingsState>({
@@ -231,29 +207,6 @@ export default function Settings() {
         billDelaySeconds: typeof settings.billDelaySeconds === 'number' ? settings.billDelaySeconds : 5
       });
 
-      const savedGreen = getGreenApiConfig(shopData.shopId);
-      const shopGreen = settings.greenApi;
-      const resolvedGreenId = (shopGreen?.idInstance ?? savedGreen.idInstance ?? '').trim();
-      const resolvedGreenToken = (shopGreen?.apiTokenInstance ?? savedGreen.apiTokenInstance ?? '').trim();
-      const initialGreen: GreenApiConfigState = {
-        idInstance: resolvedGreenId,
-        apiTokenInstance: resolvedGreenToken,
-        apiUrl: (shopGreen?.apiUrl || savedGreen.apiUrl || 'https://api.green-api.com').trim(),
-        enabled: shopGreen?.enabled !== undefined
-          ? Boolean(shopGreen.enabled)
-          : (savedGreen.enabled || Boolean(resolvedGreenId))
-      };
-      setGreenConfig(initialGreen);
-      if (settings.whatsappProvider) {
-        setWaProvider(settings.whatsappProvider);
-      } else if (initialGreen.idInstance || initialGreen.enabled) {
-        setWaProvider('green_api');
-      }
-
-      if (initialGreen.idInstance && initialGreen.apiTokenInstance && !initialGreen.idInstance.includes('@')) {
-        checkGreenApiStatus(initialGreen).then(st => setGreenStatus(st)).catch(() => {});
-      }
-
       // Load Hardware Settings with Strictly Scoped LocalStorage Cache Support
       const localHardware = getShopJson<Record<string, any>>('hardware_settings', {}, shopData.shopId) || {};
 
@@ -281,13 +234,18 @@ export default function Settings() {
   useEffect(() => {
     if (!shopData?.shopId) return;
     fetchWhatsappStatus();
-    const pollMs = waProvider === 'baileys' ? 5000 : 30000;
+    const pollInterval = (whatsappStatus?.status === 'NEEDS_QR' && !whatsappStatus?.qr && !whatsappStatus?.rawQr) ||
+      whatsappStatus?.status === 'INITIALIZING' ||
+      whatsappStatus?.status === 'PAIRING'
+        ? 2000
+        : 5000;
+
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       fetchWhatsappStatus();
-    }, pollMs);
+    }, pollInterval);
     return () => clearInterval(interval);
-  }, [shopData?.shopId, waProvider]);
+  }, [shopData?.shopId, whatsappStatus?.status, whatsappStatus?.qr, whatsappStatus?.rawQr]);
 
   // ── Hardware Helper Functions ──────────────────────────────
   const playScannerBeep = () => {
@@ -378,8 +336,8 @@ export default function Settings() {
     whatsappSummaryTime: whatsappSettings.summaryTime,
     whatsappSummaryPhone: whatsappSettings.summaryPhone,
     billDelaySeconds: whatsappSettings.billDelaySeconds,
-    greenApi: greenConfig,
-    whatsappProvider: waProvider,
+    greenApi: null,
+    whatsappProvider: 'baileys',
     ...hardwareSettings,
     ...overrides
   });
@@ -427,11 +385,24 @@ export default function Settings() {
 
   const handleStartWhatsapp = async () => {
     setStartingWhatsapp(true);
+    setWhatsappStatus((prev: any) => ({
+      ...(prev || {}),
+      status: 'INITIALIZING',
+      qr: null,
+      rawQr: null,
+      error: null
+    }));
     try {
       await api.whatsapp.start(shopData?.shopId);
-      for (let i = 0; i < 4; i++) {
-        await new Promise(r => setTimeout(r, 1200));
-        await fetchWhatsappStatus();
+      for (let i = 0; i < 10; i++) {
+        await new Promise(r => setTimeout(r, 1500));
+        const res = await api.whatsapp.status(shopData?.shopId);
+        if (res) {
+          setWhatsappStatus(res);
+          if ((res.status === 'NEEDS_QR' && (res.qr || res.rawQr)) || res.status === 'CONNECTED') {
+            break;
+          }
+        }
       }
     } catch (err: any) {
       alert('Failed to start WhatsApp bot: ' + (err.message || 'Error'));
@@ -442,126 +413,17 @@ export default function Settings() {
 
   const handleLogoutWhatsapp = async () => {
     try {
+      setWhatsappStatus((prev: any) => ({
+        ...(prev || {}),
+        status: 'DISCONNECTED',
+        qr: null,
+        rawQr: null,
+        error: null
+      }));
       await api.whatsapp.logout(shopData?.shopId);
-      fetchWhatsappStatus();
+      await fetchWhatsappStatus();
     } catch (err) {
       alert('Failed to logout WhatsApp bot.');
-    }
-  };
-
-  const handleCheckGreenApi = async () => {
-    if (!greenConfig.idInstance || !greenConfig.apiTokenInstance) {
-      alert('Please enter your Instance ID and API Token first.');
-      return;
-    }
-    if (greenConfig.idInstance.includes('@')) {
-      alert('Invalid Instance ID! Please enter your numeric Green API idInstance (e.g. 7103123456), NOT your login email address.');
-      return;
-    }
-    setCheckingGreen(true);
-    try {
-      const st = await checkGreenApiStatus(greenConfig);
-      setGreenStatus(st);
-      if (st.state === 'notAuthorized') {
-        handleFetchGreenQr();
-      }
-    } catch (err: any) {
-      setGreenStatus({
-        state: 'error',
-        isAuthorized: false,
-        message: err.message
-      });
-    } finally {
-      setCheckingGreen(false);
-    }
-  };
-
-  const handleFetchGreenQr = async () => {
-    setLoadingGreenQr(true);
-    try {
-      const res = await getGreenApiQrCode(greenConfig);
-      setGreenQrData(res.qr);
-      if (!res.qr && res.message) {
-        alert(res.message);
-      }
-    } catch (err: any) {
-      alert(err.message || 'Failed to fetch QR');
-    } finally {
-      setLoadingGreenQr(false);
-    }
-  };
-
-  const handleSaveGreenApiSettings = async (opts?: { forceEnable?: boolean }) => {
-    if (greenConfig.idInstance.includes('@')) {
-      alert('Invalid Instance ID! Please enter your numeric Green API idInstance (e.g. 7103123456), NOT your email address.');
-      return;
-    }
-    const effectiveGreen: GreenApiConfigState = {
-      ...greenConfig,
-      enabled: opts?.forceEnable ? true : greenConfig.enabled
-    };
-    if (opts?.forceEnable) {
-      setGreenConfig(effectiveGreen);
-    }
-
-    setSavingGreen(true);
-    try {
-      saveGreenApiConfig(effectiveGreen, shopData?.shopId);
-      const mergedSettings = buildMergedSettings({
-        greenApi: effectiveGreen,
-        whatsappProvider: waProvider
-      });
-
-      if (shopData?.shopId) {
-        await api.shops.update({
-          name: formData.shopName,
-          ownerName: formData.ownerName,
-          phone: formData.phone,
-          address: formData.address,
-          gstNumber: formData.gstNumber?.trim() || null,
-          upiId: formData.upiId,
-          publicUrl: formData.publicUrl,
-          settings: mergedSettings
-        });
-        updateShopData({
-          ...(shopData as any),
-          name: formData.shopName,
-          shopName: formData.shopName,
-          ownerName: formData.ownerName,
-          phone: formData.phone,
-          address: formData.address,
-          upiId: formData.upiId,
-          publicUrl: formData.publicUrl,
-          settings: mergedSettings
-        });
-      }
-      alert(
-        effectiveGreen.enabled
-          ? 'Green API settings saved & Auto-Sending enabled! ✅'
-          : 'Green API credentials saved! Note: Automatic checkout billing is currently turned OFF.'
-      );
-      if (effectiveGreen.idInstance && effectiveGreen.apiTokenInstance) {
-        handleCheckGreenApi();
-      }
-    } catch (err: any) {
-      alert('Failed to save settings: ' + err.message);
-    } finally {
-      setSavingGreen(false);
-    }
-  };
-
-  const handleLogoutGreen = async () => {
-    if (!confirm('Are you sure you want to disconnect Green API WhatsApp?')) return;
-    try {
-      await logoutGreenApi(greenConfig);
-      setGreenStatus({
-        state: 'notAuthorized',
-        isAuthorized: false,
-        message: 'Disconnected successfully.'
-      });
-      setGreenQrData(null);
-    } catch (err: any) {
-      alert('Error: ' + err.message);
     }
   };
 
@@ -570,29 +432,12 @@ export default function Settings() {
       alert('Please enter a valid 10-digit mobile number.');
       return;
     }
-    if (waProvider === 'green_api' && greenConfig.idInstance.includes('@')) {
-      alert('Invalid Instance ID! Please enter your numeric Green API idInstance (e.g. 7103123456), NOT your email address.');
-      return;
-    }
     setTestSending(true);
     setTestResult(null);
     try {
-      const msg = `🏪 *${formData.shopName || 'Kirana Store'}*\n\n✅ *WhatsApp Bot Test Successful!*\nYour store WhatsApp messaging is active and ready to deliver customer bills & receipts.\n\n_Delivery: ${waProvider === 'green_api' ? 'Green API Cloud (24/7)' : 'Baileys Local Bot'}_`;
-
-      if (waProvider === 'green_api') {
-        const res = await sendGreenApiMessage(testPhone, msg, greenConfig);
-        if (res.success) {
-          const suffix = !greenConfig.enabled
-            ? ' ⚠️ Note: Auto checkout sending is still UNCHECKED — enable & save it above for automatic POS bills!'
-            : '';
-          setTestResult(`WhatsApp test message delivered successfully! ✅ (ID: ${res.idMessage || 'sent'})${suffix}`);
-        } else {
-          setTestResult(`Error: ${res.error || 'Failed to send'}`);
-        }
-      } else {
-        await api.whatsapp.send(testPhone, msg, shopData?.shopId);
-        setTestResult('WhatsApp test message sent successfully! ✅');
-      }
+      const msg = `🏪 *${formData.shopName || 'Kirana Store'}*\n\n✅ *WhatsApp Bot Test Successful!*\nYour store WhatsApp bot is active and ready to send bills to customers.\n\n_Delivery: WhatsApp QR Bot (Free)_`;
+      await api.whatsapp.send(testPhone, msg, shopData?.shopId);
+      setTestResult('WhatsApp test message sent successfully! ✅');
     } catch (e: any) {
       setTestResult(`Error: ${e.message}`);
     } finally {
@@ -1113,21 +958,8 @@ export default function Settings() {
         shopName={formData.shopName}
       />
 
-      {/* WhatsApp Cloud Delivery & Bot Tab */}
+      {/* WhatsApp QR Code Bot Tab */}
       <WhatsAppSettingsTab
-        waProvider={waProvider}
-        setWaProvider={setWaProvider}
-        greenStatus={greenStatus}
-        greenConfig={greenConfig}
-        setGreenConfig={setGreenConfig}
-        checkingGreen={checkingGreen}
-        handleCheckGreenApi={handleCheckGreenApi}
-        handleLogoutGreen={handleLogoutGreen}
-        greenQrData={greenQrData}
-        handleFetchGreenQr={handleFetchGreenQr}
-        loadingGreenQr={loadingGreenQr}
-        handleSaveGreenApiSettings={handleSaveGreenApiSettings}
-        savingGreen={savingGreen}
         testPhone={testPhone}
         setTestPhone={setTestPhone}
         handleSendTestMessage={handleSendTestMessage}

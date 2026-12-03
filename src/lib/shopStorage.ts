@@ -1,7 +1,7 @@
 /**
  * Strictly Shop-Scoped Browser Storage Helpers
  * Prevents cross-tenant cache leaks (products, customers, bills, GST, hardware,
- * offline queues, or Green API config) when multiple stores log in on the same browser.
+ * offline queues, or config) when multiple stores log in on the same browser.
  */
 
 const LEGACY_UNSCOPED_KEYS = [

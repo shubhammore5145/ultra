@@ -102,13 +102,17 @@ export default function Inventory() {
     loadData();
   }, [shopData?.shopId]);
 
-  // Categories list
-  const categories = useMemo(() => {
-    const set = new Set<string>();
+  // Categories list & counts
+  const { categories, categoryCountMap } = useMemo(() => {
+    const counts: Record<string, number> = {};
     products.forEach(p => {
-      if (p.category) set.add(p.category);
+      const cat = (p.category || '').trim();
+      if (cat) {
+        counts[cat] = (counts[cat] || 0) + 1;
+      }
     });
-    return Array.from(set);
+    const list = Object.keys(counts).sort((a, b) => (counts[b] - counts[a]) || a.localeCompare(b));
+    return { categories: list, categoryCountMap: counts };
   }, [products]);
 
   // Valuation Metrics
@@ -820,7 +824,7 @@ export default function Inventory() {
             ₹{metrics.totalCostValuation.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
           </p>
           <p className="text-[10px] text-muted-foreground mt-0.5">
-            {metrics.totalStockPieces.toLocaleString()} Total Units In-Stock (Pcs/Kg)
+            <strong className="text-foreground">{metrics.totalProducts} Products</strong> • {metrics.totalStockPieces.toLocaleString()} Units In-Stock
           </p>
         </div>
 
@@ -911,9 +915,9 @@ export default function Inventory() {
                 onChange={e => setCategoryFilter(e.target.value)}
                 className="h-10 px-3 rounded-xl border border-input bg-background text-xs font-semibold flex-1 sm:flex-none"
               >
-                <option value="all">All Categories</option>
+                <option value="all">All Categories ({products.length})</option>
                 {categories.map(c => (
-                  <option key={c} value={c}>{c}</option>
+                  <option key={c} value={c}>{c} ({categoryCountMap[c] || 0})</option>
                 ))}
               </select>
               <Button

@@ -24,7 +24,7 @@ export interface DispatchWhatsAppResult {
 }
 
 /**
- * Automatically sends a WhatsApp message via the shop's connected bot / Green API first.
+ * Automatically sends a WhatsApp message via the shop's connected bot first.
  * Falls back to opening a wa.me link only when `openFallback` is true and auto-send is unavailable.
  */
 export async function sendOrFallbackWhatsApp(opts: DispatchWhatsAppOptions): Promise<DispatchWhatsAppResult> {

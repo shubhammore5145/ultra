@@ -1,7 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { api, invalidateProductsCache } from '../lib/api';
 import { auth, signOut } from '../lib/firebase';
-import { saveGreenApiConfig } from '../lib/greenApi';
 import { clearLegacyUnscopedCaches } from '../lib/shopStorage';
 import type { UserData, Shop } from '../types';
 
@@ -67,18 +66,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const syncShopSideCaches = (shop: Shop | null) => {
     if (!shop?.shopId) return;
-    const ga = (shop as any)?.settings?.greenApi;
-    if (ga && typeof ga === 'object') {
-      saveGreenApiConfig(
-        {
-          idInstance: ga.idInstance || '',
-          apiTokenInstance: ga.apiTokenInstance || '',
-          apiUrl: ga.apiUrl || 'https://api.green-api.com',
-          enabled: Boolean(ga.enabled)
-        },
-        shop.shopId
-      );
-    }
+    try {
+      localStorage.removeItem('green_api_config');
+      localStorage.removeItem(`green_api_config_${shop.shopId}`);
+    } catch {}
   };
 
   const updateShopData = (updatedShop: Shop) => {

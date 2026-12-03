@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { 
   Search, Loader2, IndianRupee, History, TrendingUp, TrendingDown, 
   MessageCircle, BookOpen, X, Printer, Phone,
-  CheckCircle2, Send, ShieldCheck
+  CheckCircle2, Send, ShieldCheck, Plus, UserPlus, User
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -55,6 +55,163 @@ export default function Udhar() {
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
   const [loadingLedger, setLoadingLedger] = useState(false);
 
+  // Direct Udhari Entry Modal State (Add new customer + udhari in one step)
+  const [showDirectModal, setShowDirectModal] = useState(false);
+  const [directName, setDirectName] = useState('');
+  const [directPhone, setDirectPhone] = useState('');
+  const [directAddress, setDirectAddress] = useState('');
+  const [directAmount, setDirectAmount] = useState('');
+  const [directNotes, setDirectNotes] = useState('');
+  const [directType, setDirectType] = useState<'credit' | 'payment'>('credit');
+  const [directMatchedCustomer, setDirectMatchedCustomer] = useState<Customer | null>(null);
+  const [showDirectSuggestions, setShowDirectSuggestions] = useState(false);
+  const [directSaving, setDirectSaving] = useState(false);
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+
+  const normalizeDigits = (val?: string) => String(val || '').replace(/\D/g, '').slice(-10);
+
+  const openDirectModal = (prefillText?: string) => {
+    const trimmed = (prefillText || '').trim();
+    const onlyDigits = /^\d+$/.test(trimmed);
+    setDirectMatchedCustomer(null);
+    setDirectName(onlyDigits ? '' : trimmed);
+    setDirectPhone(onlyDigits ? trimmed.slice(0, 10) : '');
+    setDirectAddress('');
+    setDirectAmount('');
+    setDirectNotes('');
+    setDirectType('credit');
+    setShowDirectSuggestions(false);
+    setShowDirectModal(true);
+  };
+
+  const directSuggestions = useMemo(() => {
+    if (directMatchedCustomer) return [];
+    const q = directName.trim().toLowerCase();
+    const p = normalizeDigits(directPhone);
+    if (!q && !p) return [];
+    return customers
+      .filter((c) => {
+        const nameMatch = q ? (c.name || '').toLowerCase().includes(q) : false;
+        const phoneMatch = p ? normalizeDigits(c.phone).includes(p) : false;
+        return nameMatch || phoneMatch;
+      })
+      .slice(0, 5);
+  }, [customers, directName, directPhone, directMatchedCustomer]);
+
+  const phoneMatchedCustomer = useMemo(() => {
+    if (directMatchedCustomer) return null;
+    const cleaned = normalizeDigits(directPhone);
+    if (cleaned.length !== 10) return null;
+    return customers.find((c) => normalizeDigits(c.phone) === cleaned) || null;
+  }, [customers, directPhone, directMatchedCustomer]);
+
+  const selectDirectCustomer = (cust: Customer) => {
+    setDirectMatchedCustomer(cust);
+    setDirectName(cust.name || '');
+    setDirectPhone(normalizeDigits(cust.phone));
+    setDirectAddress(cust.address || '');
+    setShowDirectSuggestions(false);
+  };
+
+  const showToastBanner = (msg: string) => {
+    setSuccessBanner(msg);
+    setTimeout(() => {
+      setSuccessBanner((curr) => (curr === msg ? null : curr));
+    }, 5000);
+  };
+
+  const handleDirectUdharSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!shopData?.shopId) return;
+
+    const trimmedName = directName.trim();
+    const cleanedPhone = normalizeDigits(directPhone);
+    const numAmount = Number(directAmount);
+
+    if (!directMatchedCustomer && !trimmedName) {
+      alert('Please enter customer name.');
+      return;
+    }
+    if (!numAmount || numAmount <= 0) {
+      alert('Please enter a valid amount.');
+      return;
+    }
+    if (directPhone.trim() && cleanedPhone.length !== 10) {
+      alert('Please enter a valid 10-digit mobile number or leave it blank.');
+      return;
+    }
+
+    setDirectSaving(true);
+    try {
+      let targetCustomer = directMatchedCustomer;
+      let targetCustomerId = targetCustomer?.id || '';
+      let isNewCustomer = false;
+
+      if (!targetCustomer) {
+        targetCustomerId = crypto.randomUUID();
+        isNewCustomer = true;
+        await api.customers.create({
+          id: targetCustomerId,
+          shopId: shopData.shopId,
+          name: trimmedName,
+          phone: cleanedPhone,
+          address: directAddress.trim(),
+          balance: 0,
+          createdAt: new Date().toISOString()
+        });
+      }
+
+      const defaultNote = directType === 'credit' ? 'Direct Udhar Entry' : 'Received Payment';
+      await api.udhar.create({
+        id: crypto.randomUUID(),
+        customerId: targetCustomerId,
+        amount: numAmount,
+        type: directType,
+        notes: directNotes.trim() || defaultNote
+      });
+
+      const custDisplayName = targetCustomer?.name || trimmedName;
+      const custPhoneToSend = cleanedPhone || normalizeDigits(targetCustomer?.phone);
+      const prevBal = Number(targetCustomer?.balance || 0);
+      const updatedBal = directType === 'payment' ? prevBal - numAmount : prevBal + numAmount;
+      const shopName = shopData?.shopName || shopData?.name || 'Our Store';
+
+      const waMsg =
+        directType === 'payment'
+          ? `🙏 *Payment Received - ${shopName}*\n\nHello ${custDisplayName},\nWe have received your payment of *₹${numAmount.toFixed(2)}*.\nUpdated Udhar Balance: *₹${Math.max(0, updatedBal).toFixed(2)}*\n\nThank you! 💐`
+          : `📝 *Udhar Entry Recorded - ${shopName}*\n\nHello ${custDisplayName},\n*₹${numAmount.toFixed(2)}* has been added to your Udhar account.\nTotal Outstanding Balance: *₹${updatedBal.toFixed(2)}*\n\nThank you! 🙏`;
+
+      let waAutoSent = false;
+      if (custPhoneToSend.length === 10) {
+        const waRes = await tryAutoSendWhatsAppSilently({
+          phone: custPhoneToSend,
+          message: waMsg,
+          shopId: shopData.shopId
+        });
+        waAutoSent = waRes.method === 'auto' && waRes.success;
+      }
+
+      await fetchCustomers();
+      setShowDirectModal(false);
+      setDirectMatchedCustomer(null);
+      setDirectName('');
+      setDirectPhone('');
+      setDirectAddress('');
+      setDirectAmount('');
+      setDirectNotes('');
+
+      const actionLabel = directType === 'credit' ? 'Udhar' : 'Payment';
+      const newBadge = isNewCustomer ? ' (New customer profile created)' : '';
+      const waNote = waAutoSent ? ' • WhatsApp sent ✅' : '';
+      showToastBanner(`${actionLabel} of ₹${numAmount.toFixed(2)} recorded for ${custDisplayName}${newBadge}!${waNote}`);
+    } catch (err: any) {
+      console.error('Failed to add direct udhar:', err);
+      alert('Failed to save Udhar entry: ' + (err?.message || 'Unknown error'));
+    } finally {
+      setDirectSaving(false);
+    }
+  };
+
   const fetchCustomers = async () => {
     setLoading(true);
     try {
@@ -73,6 +230,13 @@ export default function Udhar() {
   useEffect(() => {
     fetchCustomers();
   }, [shopData?.shopId]);
+
+  const openTransactionModal = (customer: Customer, type: 'credit' | 'payment') => {
+    setSelectedCustomer(customer);
+    setTransactionType(type);
+    setAmount('');
+    setNotes('');
+  };
 
   const handleTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,10 +276,10 @@ export default function Udhar() {
       setAmount('');
       setNotes('');
       setSelectedCustomer(null);
-      alert(
+      showToastBanner(
         waAutoSent
-          ? 'Transaction recorded & WhatsApp confirmation sent automatically! ✅'
-          : 'Transaction recorded successfully!'
+          ? `Recorded ₹${numAmount.toFixed(2)} for ${selectedCustomer.name} & sent WhatsApp confirmation! ✅`
+          : `Recorded ₹${numAmount.toFixed(2)} for ${selectedCustomer.name} successfully! ✅`
       );
     } catch (error) {
       console.error('Error processing transaction:', error);
@@ -236,6 +400,22 @@ export default function Udhar() {
         </div>
 
         <div className="flex items-center gap-3 flex-wrap">
+          {/* Direct Add Udhari Button */}
+          <Button
+            onClick={() => openDirectModal()}
+            className="h-14 px-5 rounded-2xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold shadow-lg shadow-primary/20 flex items-center gap-2.5 transition-all active:scale-95"
+          >
+            <Plus className="h-5 w-5" />
+            <div className="text-left leading-tight">
+              <div className="text-[10px] uppercase tracking-wider opacity-85 font-extrabold">
+                Direct Entry
+              </div>
+              <div className="text-sm font-black">
+                Add New Udhari
+              </div>
+            </div>
+          </Button>
+
           {/* Bulk WhatsApp Reminder Button */}
           <Button
             onClick={handleOpenBulkModal}
@@ -267,75 +447,16 @@ export default function Udhar() {
         </div>
       </div>
 
-      {/* Record Transaction Form */}
-      {selectedCustomer && (
-        <div className="bg-card text-card-foreground border-2 border-primary/40 rounded-2xl p-6 shadow-xl animate-in zoom-in-95 duration-200">
-          <div className="flex items-center justify-between mb-4 border-b pb-3">
-            <div>
-              <h2 className="text-xl font-bold">Record Transaction: {selectedCustomer.name}</h2>
-              <p className="text-xs text-muted-foreground">{selectedCustomer.phone || 'No phone'}</p>
-            </div>
-            <div className="text-right">
-              <p className="text-xs text-muted-foreground">Current Balance</p>
-              <p className={`text-xl font-black ${Number(selectedCustomer.balance) > 0 ? 'text-red-500' : 'text-emerald-500'}`}>
-                ₹{Number(selectedCustomer.balance || 0).toFixed(2)}
-              </p>
-            </div>
+      {/* Success Feedback Toast Banner */}
+      {successBanner && (
+        <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 px-4 py-3 rounded-2xl flex items-center justify-between gap-3 shadow-sm animate-in fade-in duration-200">
+          <div className="flex items-center gap-2.5 text-sm font-bold">
+            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+            <span>{successBanner}</span>
           </div>
-
-          <form onSubmit={handleTransaction} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <label className="text-sm font-semibold">Transaction Type *</label>
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    variant={transactionType === 'payment' ? 'default' : 'outline'}
-                    className={`flex-1 font-bold ${transactionType === 'payment' ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : ''}`}
-                    onClick={() => setTransactionType('payment')}
-                  >
-                    <TrendingDown className="mr-2 h-4 w-4" /> Received Payment (Credit)
-                  </Button>
-                  <Button
-                    type="button"
-                    variant={transactionType === 'credit' ? 'default' : 'outline'}
-                    className={`flex-1 font-bold ${transactionType === 'credit' ? 'bg-red-600 hover:bg-red-700 text-white' : ''}`}
-                    onClick={() => setTransactionType('credit')}
-                  >
-                    <TrendingUp className="mr-2 h-4 w-4" /> Gave Udhar (Debit)
-                  </Button>
-                </div>
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-semibold">Amount (₹) *</label>
-                <Input 
-                  required 
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  value={amount}
-                  onChange={e => setAmount(e.target.value)}
-                  placeholder="Enter amount" 
-                  className="text-lg font-bold"
-                />
-              </div>
-              <div className="space-y-2 md:col-span-2">
-                <label className="text-sm font-medium">Notes / Details (Optional)</label>
-                <Input 
-                  value={notes}
-                  onChange={e => setNotes(e.target.value)}
-                  placeholder="e.g. Paid via UPI, or Bought 5kg Atta & Oil" 
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t">
-              <Button type="button" variant="outline" onClick={() => setSelectedCustomer(null)}>Cancel</Button>
-              <Button type="submit" disabled={processing} className="font-bold">
-                {processing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                Save Transaction
-              </Button>
-            </div>
-          </form>
+          <Button variant="ghost" size="icon" className="h-7 w-7 rounded-full" onClick={() => setSuccessBanner(null)}>
+            <X className="h-4 w-4" />
+          </Button>
         </div>
       )}
 
@@ -357,9 +478,23 @@ export default function Udhar() {
             <Loader2 className="h-8 w-8 animate-spin text-primary" />
           </div>
         ) : filteredCustomers.length === 0 ? (
-          <div className="col-span-full text-center py-12 text-muted-foreground bg-card border rounded-2xl p-8">
-            <History className="h-10 w-10 mx-auto mb-2 opacity-20" />
-            <p className="font-semibold">No customers found.</p>
+          <div className="col-span-full text-center py-12 text-muted-foreground bg-card border rounded-2xl p-8 space-y-3">
+            <History className="h-10 w-10 mx-auto opacity-20" />
+            <p className="font-semibold">
+              {searchTerm.trim()
+                ? `No customer found matching "${searchTerm.trim()}".`
+                : 'No customers found yet.'}
+            </p>
+            <Button
+              type="button"
+              onClick={() => openDirectModal(searchTerm)}
+              className="font-bold rounded-xl gap-2"
+            >
+              <UserPlus className="h-4 w-4" />
+              {searchTerm.trim()
+                ? `Add "${searchTerm.trim()}" & Give Udhari`
+                : 'Add New Customer & Udhari'}
+            </Button>
           </div>
         ) : (
           filteredCustomers.map((customer) => (
@@ -409,10 +544,7 @@ export default function Udhar() {
                     size="sm" 
                     variant="outline" 
                     className="w-full font-bold text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border-emerald-200"
-                    onClick={() => {
-                      setSelectedCustomer(customer);
-                      setTransactionType('payment');
-                    }}
+                    onClick={() => openTransactionModal(customer, 'payment')}
                   >
                     Receive Pay
                   </Button>
@@ -420,10 +552,7 @@ export default function Udhar() {
                     size="sm" 
                     variant="outline" 
                     className="w-full font-bold text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30 border-red-200"
-                    onClick={() => {
-                      setSelectedCustomer(customer);
-                      setTransactionType('credit');
-                    }}
+                    onClick={() => openTransactionModal(customer, 'credit')}
                   >
                     Give Udhar
                   </Button>
@@ -699,6 +828,384 @@ Thank you! 💐`}
                 )}
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Record Transaction Popup Modal */}
+      {selectedCustomer && (
+        <div
+          className="fixed inset-0 z-[170] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200"
+          onClick={() => !processing && setSelectedCustomer(null)}
+        >
+          <div
+            className="bg-card text-card-foreground border shadow-2xl rounded-3xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh] animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b flex items-center justify-between bg-muted/30">
+              <div>
+                <h2 className="text-xl font-black text-foreground flex items-center gap-2">
+                  {transactionType === 'payment' ? (
+                    <TrendingDown className="h-5 w-5 text-emerald-600" />
+                  ) : (
+                    <TrendingUp className="h-5 w-5 text-red-600" />
+                  )}
+                  {selectedCustomer.name}
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-2">
+                  <span>{selectedCustomer.phone || 'No phone'}</span>
+                  <span>•</span>
+                  <span>
+                    Current Balance:{' '}
+                    <strong className={Number(selectedCustomer.balance) > 0 ? 'text-red-500' : 'text-emerald-500'}>
+                      ₹{Number(selectedCustomer.balance || 0).toFixed(2)}
+                    </strong>
+                  </span>
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="rounded-full"
+                disabled={processing}
+                onClick={() => setSelectedCustomer(null)}
+              >
+                <X className="h-5 w-5" />
+              </Button>
+            </div>
+
+            <form onSubmit={handleTransaction} className="p-5 overflow-y-auto space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-sm font-semibold">Transaction Type *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant={transactionType === 'payment' ? 'default' : 'outline'}
+                    className={`font-bold h-11 ${transactionType === 'payment' ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : ''}`}
+                    onClick={() => setTransactionType('payment')}
+                  >
+                    <TrendingDown className="mr-1.5 h-4 w-4" /> Receive Pay
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={transactionType === 'credit' ? 'default' : 'outline'}
+                    className={`font-bold h-11 ${transactionType === 'credit' ? 'bg-red-600 hover:bg-red-700 text-white' : ''}`}
+                    onClick={() => setTransactionType('credit')}
+                  >
+                    <TrendingUp className="mr-1.5 h-4 w-4" /> Give Udhar
+                  </Button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-bold">Amount (₹) *</label>
+                  {Number(amount) > 0 && (() => {
+                    const prev = Number(selectedCustomer.balance || 0);
+                    const next = transactionType === 'payment' ? prev - Number(amount) : prev + Number(amount);
+                    return (
+                      <span className="text-xs font-bold text-muted-foreground">
+                        New Balance:{' '}
+                        <strong className={next > 0 ? 'text-red-600' : 'text-emerald-600'}>
+                          ₹{next.toFixed(2)}
+                        </strong>
+                      </span>
+                    );
+                  })()}
+                </div>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-base font-black text-muted-foreground">
+                    ₹
+                  </span>
+                  <Input
+                    required
+                    autoFocus
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder="0.00"
+                    className="pl-7 h-12 text-xl font-black"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-sm font-semibold">Notes / Details (Optional)</label>
+                <Input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="e.g. Paid via UPI, or Bought 5kg Atta & Oil"
+                  className="h-11"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={processing}
+                  onClick={() => setSelectedCustomer(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={processing}
+                  className={`font-bold px-6 ${
+                    transactionType === 'payment'
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      : 'bg-red-600 hover:bg-red-700 text-white'
+                  }`}
+                >
+                  {processing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                  {transactionType === 'payment' ? 'Save Payment' : 'Save Udhar'}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Direct Add Udhari Modal */}
+      {showDirectModal && (
+        <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+          <div className="bg-card text-card-foreground border shadow-2xl rounded-3xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh] animate-in zoom-in-95 duration-200">
+            <div className="p-5 border-b flex items-center justify-between bg-muted/30">
+              <div>
+                <h2 className="text-xl font-black flex items-center gap-2 text-foreground">
+                  <UserPlus className="h-5 w-5 text-primary" /> Direct Udhari Entry
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Add Udhar directly by entering customer name and amount — new customers are saved automatically.
+                </p>
+              </div>
+              <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setShowDirectModal(false)}>
+                <X className="h-5 w-5" />
+              </Button>
+            </div>
+
+            <form onSubmit={handleDirectUdharSubmit} className="p-5 overflow-y-auto space-y-4">
+              {/* Customer Name with Live Autocomplete */}
+              <div className="space-y-1.5 relative">
+                <label className="text-sm font-bold flex items-center justify-between">
+                  <span>Customer Name *</span>
+                  {directMatchedCustomer ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDirectMatchedCustomer(null);
+                        setDirectType('credit');
+                        setDirectName('');
+                        setDirectPhone('');
+                        setDirectAddress('');
+                      }}
+                      className="text-xs text-primary hover:underline font-semibold"
+                    >
+                      Create New / Change
+                    </button>
+                  ) : directName.trim() ? (
+                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      ✨ New customer will be saved automatically
+                    </span>
+                  ) : null}
+                </label>
+                <Input
+                  required
+                  autoFocus
+                  value={directName}
+                  onChange={(e) => {
+                    setDirectName(e.target.value);
+                    if (directMatchedCustomer) {
+                      setDirectMatchedCustomer(null);
+                      setDirectType('credit');
+                    }
+                    setShowDirectSuggestions(true);
+                  }}
+                  onFocus={() => setShowDirectSuggestions(true)}
+                  placeholder="e.g. Ramesh Patil (or pick existing customer)"
+                  className="h-11 font-semibold"
+                />
+
+                {/* Autocomplete Suggestions */}
+                {showDirectSuggestions && directSuggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-card border-2 border-primary/40 rounded-xl shadow-xl overflow-hidden">
+                    <div className="px-3 py-1.5 bg-muted/60 text-[10px] font-bold uppercase tracking-wider text-muted-foreground flex justify-between items-center">
+                      <span>Existing Customers ({directSuggestions.length})</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowDirectSuggestions(false)}
+                        className="text-xs hover:text-foreground"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div className="divide-y max-h-44 overflow-y-auto">
+                      {directSuggestions.map((cust) => (
+                        <button
+                          key={cust.id}
+                          type="button"
+                          onClick={() => selectDirectCustomer(cust)}
+                          className="w-full px-3 py-2 text-left hover:bg-muted/50 flex items-center justify-between transition-colors"
+                        >
+                          <div>
+                            <p className="font-bold text-sm text-foreground flex items-center gap-1.5">
+                              <User className="h-3.5 w-3.5 text-primary" /> {cust.name}
+                            </p>
+                            <p className="text-xs text-muted-foreground pl-5">
+                              {cust.phone ? `+91 ${normalizeDigits(cust.phone)}` : 'No phone'}
+                            </p>
+                          </div>
+                          <span
+                            className={`text-xs font-black px-2 py-0.5 rounded-full ${
+                              Number(cust.balance || 0) > 0
+                                ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            }`}
+                          >
+                            ₹{Number(cust.balance || 0).toFixed(0)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {directMatchedCustomer && (
+                  <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs flex items-center justify-between">
+                    <span className="font-semibold text-blue-800 dark:text-blue-200">
+                      ✅ Existing customer selected: <strong>{directMatchedCustomer.name}</strong>
+                    </span>
+                    <span className="font-black text-red-600 dark:text-red-400">
+                      Current Balance: ₹{Number(directMatchedCustomer.balance || 0).toFixed(2)}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Mobile & Address */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-sm font-semibold">Mobile Number (Optional)</label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">
+                      +91
+                    </span>
+                    <Input
+                      type="tel"
+                      maxLength={10}
+                      disabled={Boolean(directMatchedCustomer)}
+                      value={directPhone}
+                      onChange={(e) => {
+                        setDirectPhone(e.target.value.replace(/\D/g, '').slice(0, 10));
+                        setShowDirectSuggestions(true);
+                      }}
+                      placeholder="10-digit number (optional)"
+                      className="pl-10 h-11 font-mono"
+                    />
+                  </div>
+                </div>
+
+                {!directMatchedCustomer && (
+                  <div className="space-y-1.5">
+                    <label className="text-sm font-semibold">Address / Village (Optional)</label>
+                    <Input
+                      value={directAddress}
+                      onChange={(e) => setDirectAddress(e.target.value)}
+                      placeholder="Village / Area / Landmark"
+                      className="h-11"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Duplicate Phone Helper */}
+              {phoneMatchedCustomer && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-xs flex items-center justify-between gap-2">
+                  <span className="font-semibold text-amber-900 dark:text-amber-200">
+                    ⚠️ This number is already saved for <strong>{phoneMatchedCustomer.name}</strong> (₹{Number(phoneMatchedCustomer.balance || 0).toFixed(0)}).
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs font-bold border-amber-400 shrink-0"
+                    onClick={() => selectDirectCustomer(phoneMatchedCustomer)}
+                  >
+                    Use Existing Account
+                  </Button>
+                </div>
+              )}
+
+              {/* Transaction Type */}
+              <div className="space-y-1.5">
+                <label className="text-sm font-semibold">Transaction Type *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant={directType === 'credit' ? 'default' : 'outline'}
+                    className={`font-bold h-11 ${directType === 'credit' ? 'bg-red-600 hover:bg-red-700 text-white' : ''}`}
+                    onClick={() => setDirectType('credit')}
+                  >
+                    <TrendingUp className="mr-1.5 h-4 w-4" /> Gave Udhar (Debit)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={directType === 'payment' ? 'default' : 'outline'}
+                    disabled={!directMatchedCustomer}
+                    title={!directMatchedCustomer ? 'Select an existing customer to record payment' : ''}
+                    className={`font-bold h-11 ${directType === 'payment' ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : ''}`}
+                    onClick={() => setDirectType('payment')}
+                  >
+                    <TrendingDown className="mr-1.5 h-4 w-4" /> Received Payment (Credit)
+                  </Button>
+                </div>
+              </div>
+
+              {/* Amount & Notes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-sm font-bold">Amount (₹) *</label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-base font-black text-muted-foreground">
+                      ₹
+                    </span>
+                    <Input
+                      required
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={directAmount}
+                      onChange={(e) => setDirectAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="pl-7 h-12 text-xl font-black"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-sm font-semibold">Notes / Details (Optional)</label>
+                  <Input
+                    value={directNotes}
+                    onChange={(e) => setDirectNotes(e.target.value)}
+                    placeholder="e.g. 5kg Atta, Oil or Old Balance"
+                    className="h-12"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t">
+                <Button type="button" variant="outline" onClick={() => setShowDirectModal(false)} disabled={directSaving}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={directSaving} className="font-bold px-6">
+                  {directSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
+                  {directMatchedCustomer ? 'Save Udhar Entry' : 'Create Customer & Save Udhar'}
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
       )}

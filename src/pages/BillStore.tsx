@@ -430,7 +430,7 @@ export default function BillStore() {
     `);
   };
 
-  // WhatsApp Sender (Automatic bot / Green API first, manual wa.me fallback)
+  // WhatsApp Sender (Automatic bot first, manual wa.me fallback)
   const sendWhatsAppReceipt = async (bill: Transaction) => {
     const cust = getBillCustomer(bill);
     let targetPhone = cust.phone;

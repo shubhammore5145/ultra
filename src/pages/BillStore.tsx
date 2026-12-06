@@ -278,6 +278,11 @@ export default function BillStore() {
     const billDate = bill.createdAt ? new Date(bill.createdAt) : new Date();
 
     const parsedHw = getShopJson<any>('hardware_settings', null, shopData?.shopId);
+    const showReturnBarcode = Boolean(
+      parsedHw?.showReturnBarcode !== undefined
+        ? parsedHw.showReturnBarcode
+        : ((shopData as any)?.settings?.showReturnBarcode ?? false)
+    );
     let paperSpec: '58mm' | '80mm' = '80mm';
     if (parsedHw?.paperSize === '58mm') paperSpec = '58mm';
     else if ((shopData as any)?.settings?.paperSize === '58mm' || (shopData as any)?.receiptPaperSize === '58mm') {
@@ -286,28 +291,30 @@ export default function BillStore() {
     const printableWidth = paperSpec === '58mm' ? '58mm' : '80mm';
     const barcodeMaxWidth = '96%';
 
-    // Generate crisp offline barcode SVG synchronously
+    // Generate crisp offline barcode SVG synchronously when Return Barcode is enabled in Settings
     let barcodeSvgHtml = '';
-    try {
-      if (barcodeValue) {
-        const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        JsBarcode(svgEl, barcodeValue, {
-          format: 'CODE128',
-          width: paperSpec === '58mm' ? 1.15 : 1.45,
-          height: 36,
-          displayValue: true,
-          fontSize: 10,
-          margin: 0,
-          textMargin: 2
-        });
-        svgEl.style.width = '100%';
-        svgEl.style.maxWidth = barcodeMaxWidth;
-        svgEl.style.height = 'auto';
-        svgEl.style.margin = '0 auto';
-        svgEl.style.display = 'block';
-        barcodeSvgHtml = svgEl.outerHTML;
-      }
-    } catch {}
+    if (showReturnBarcode) {
+      try {
+        if (barcodeValue) {
+          const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          JsBarcode(svgEl, barcodeValue, {
+            format: 'CODE128',
+            width: paperSpec === '58mm' ? 1.15 : 1.45,
+            height: 36,
+            displayValue: true,
+            fontSize: 10,
+            margin: 0,
+            textMargin: 2
+          });
+          svgEl.style.width = '100%';
+          svgEl.style.maxWidth = barcodeMaxWidth;
+          svgEl.style.height = 'auto';
+          svgEl.style.margin = '0 auto';
+          svgEl.style.display = 'block';
+          barcodeSvgHtml = svgEl.outerHTML;
+        }
+      } catch {}
+    }
 
     const billItems = bill.items || [];
     const totalQtyCount = billItems.reduce((sum, it) => sum + Number(it.qty || 1), 0);
@@ -419,10 +426,12 @@ export default function BillStore() {
               You Saved: ₹${totalSavings.toFixed(2)} (${savingsPct}% savings)
             </div>
           ` : `<div class="dashed"></div>`}
-          <div style="text-align:center;margin:6px 0 3px;">
-            ${barcodeSvgHtml}
-            <div style="font-size:9.5px;font-weight:800;margin-top:2px;">Scan Barcode for Return / Exchange</div>
-          </div>
+          ${showReturnBarcode && barcodeSvgHtml ? `
+            <div style="text-align:center;margin:6px 0 3px;">
+              ${barcodeSvgHtml}
+              <div style="font-size:9.5px;font-weight:800;margin-top:2px;">Scan Barcode for Return / Exchange</div>
+            </div>
+          ` : ''}
           <p class="center" style="margin:5px 0 1px;font-size:11px;font-weight:900;">Thank You For Shopping! Please Visit Again</p>
           <p class="center" style="margin:3px 0 2mm;font-size:12.5px;font-weight:900;color:#000;letter-spacing:0.3px;">Software by Varuag Labs</p>
         </body>

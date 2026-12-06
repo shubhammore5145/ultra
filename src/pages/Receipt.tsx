@@ -266,24 +266,31 @@ export default function Receipt() {
             );
           })()}
 
-          {/* Dynamic UPI Payment QR Code */}
+          {/* Dynamic UPI Payment QR Code (Shown only for UPI / Split-UPI payments) */}
           {(() => {
+            const isUpiBill =
+              receipt.paymentMethod === 'upi' ||
+              (receipt.splitAmounts && Number(receipt.splitAmounts.upi || 0) > 0);
             const rawUpiId = String(receipt.shopUpiId || '').trim();
             const phoneDigits = String(receipt.shopPhone || '').replace(/\D/g, '').slice(-10);
             const effectiveUpiId = rawUpiId || (phoneDigits ? `${phoneDigits}@upi` : '');
             const finalTotal = Number(receipt.totalAmount || receipt.total || 0);
+            const upiPayAmount =
+              receipt.splitAmounts && Number(receipt.splitAmounts.upi || 0) > 0
+                ? Number(receipt.splitAmounts.upi)
+                : finalTotal;
             const billId = String(receipt.id || '').slice(-8).toUpperCase();
             const shopName = String(receipt.shopName || 'Kirana Store').trim();
 
-            if (!effectiveUpiId || finalTotal <= 0) return null;
+            if (!isUpiBill || !effectiveUpiId || upiPayAmount <= 0) return null;
 
-            const upiUri = `upi://pay?pa=${encodeURIComponent(effectiveUpiId)}&pn=${encodeURIComponent(shopName)}&am=${finalTotal.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Bill ' + billId)}`;
+            const upiUri = `upi://pay?pa=${encodeURIComponent(effectiveUpiId)}&pn=${encodeURIComponent(shopName)}&am=${upiPayAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Bill ' + billId)}`;
 
             return (
               <div className="mx-6 my-4 p-4 rounded-2xl bg-gradient-to-b from-indigo-50/70 to-blue-50/70 dark:from-indigo-950/40 dark:to-blue-950/40 border border-indigo-200 dark:border-indigo-800 text-center flex flex-col items-center">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950 dark:text-indigo-200 mb-2.5">
                   <Smartphone className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                  <span>Scan to Pay ₹{finalTotal.toFixed(2)} via UPI</span>
+                  <span>Scan to Pay ₹{upiPayAmount.toFixed(2)} via UPI</span>
                 </div>
                 <div className="bg-white p-3 rounded-2xl shadow-sm border border-indigo-100">
                   <QRCodeSVG

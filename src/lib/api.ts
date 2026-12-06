@@ -203,30 +203,44 @@ export function saveLocalCashCounterClosing(closing: CashCounterClosing, shopId?
 
 // Fast in-memory microcache (15s TTL) for product lookups
 let _productsCache: { data: any[]; timestamp: number; shopId: string | null } | null = null;
+// Tracks in-flight optimistic POS bills so Bill Store shows them even before the background POST finishes
+const _inFlightTransactions = new Map<string, any>();
 
 export function invalidateProductsCache() {
   _productsCache = null;
 }
 
 // Generic Fetch Wrapper for MongoDB Atlas Backend
-async function fetchAPI(endpoint: string, options: RequestInit = {}) {
+async function fetchAPI(endpoint: string, options: RequestInit & { timeoutMs?: number } = {}) {
   const token = getToken();
   const shopId = getShopId();
+  const { timeoutMs = 15000, ...fetchOptions } = options;
   const headers = {
     'Content-Type': 'application/json',
     ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
     ...(shopId ? { 'x-shop-id': shopId } : {}),
-    ...options.headers,
+    ...fetchOptions.headers,
   };
+
+  const controller = !fetchOptions.signal && typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   let response: Response;
   try {
     response = await fetch(`${API_URL}${endpoint}`, {
-      ...options,
+      ...fetchOptions,
       headers,
+      ...(controller ? { signal: controller.signal } : {}),
     });
   } catch (err: any) {
-    throw new Error(`Unable to reach backend server (${err?.message || 'Network Error'}). Please ensure the API server is running.`);
+    const isTimeout = err?.name === 'AbortError';
+    throw new Error(
+      isTimeout
+        ? `Request timed out after ${Math.round(timeoutMs / 1000)}s`
+        : `Unable to reach backend server (${err?.message || 'Network Error'}). Please ensure the API server is running.`
+    );
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 
   let data: any = {};
@@ -413,9 +427,16 @@ export const api = {
       } catch (e) {
         console.warn('Failed to fetch server transactions:', e);
       }
-      // Always merge any pending offline bills from localStorage so they are immediately visible
+      // Always merge in-flight + pending offline bills from localStorage so they are immediately visible
       const offline = getOfflineQueue();
       const existingIds = new Set(list.map((t: any) => t.id));
+      const sid = getShopId();
+      for (const item of _inFlightTransactions.values()) {
+        if (item && item.id && (!item.shopId || item.shopId === sid) && !existingIds.has(item.id)) {
+          list.unshift(item);
+          existingIds.add(item.id);
+        }
+      }
       for (const item of offline) {
         if (item && item.id && !existingIds.has(item.id)) {
           list.unshift({ ...item, isOffline: true });
@@ -425,25 +446,44 @@ export const api = {
       return list;
     },
     create: async (data: any) => {
+      const sid = getShopId();
+      const txId = data.id || ('tx_' + Date.now().toString(36));
+      const createdAt = data.createdAt || new Date().toISOString();
+      const trackedItem = {
+        ...data,
+        ...(sid ? { shopId: sid } : {}),
+        id: txId,
+        createdAt
+      };
+      _inFlightTransactions.set(txId, trackedItem);
+
       try {
         if (typeof navigator !== 'undefined' && !navigator.onLine) {
           throw new Error('Offline');
         }
-        return await fetchAPI('/transactions', { method: 'POST', body: JSON.stringify(data) });
+        const bodyStr = JSON.stringify(data);
+        const res = await fetchAPI('/transactions', {
+          method: 'POST',
+          body: bodyStr,
+          timeoutMs: 5000,
+          keepalive: bodyStr.length < 60000
+        });
+        invalidateProductsCache();
+        return res;
       } catch (err: any) {
         console.warn('Network issue during checkout. Storing transaction in offline queue:', err.message);
-        const sid = getShopId();
         const queue = getOfflineQueue(sid || undefined);
         const offlineItem = {
-          ...data,
-          ...(sid ? { shopId: sid } : {}),
-          id: data.id || ('off_' + Date.now().toString(36)),
-          createdAt: data.createdAt || new Date().toISOString(),
+          ...trackedItem,
           isOffline: true
         };
-        queue.push(offlineItem);
-        saveOfflineQueue(queue, sid || undefined);
+        if (!queue.some((q: any) => q?.id === offlineItem.id)) {
+          queue.push(offlineItem);
+          saveOfflineQueue(queue, sid || undefined);
+        }
         return { success: true, data: offlineItem, offline: true };
+      } finally {
+        _inFlightTransactions.delete(txId);
       }
     },
     delete: async (id: string, permanent?: boolean, itemData?: any) => {

@@ -325,8 +325,15 @@ export default function POS() {
 
   // Track pending print transaction ID so React commits DOM + SVG barcode before printing
   const pendingPrintTxRef = useRef<string | null>(null);
+  const checkoutLockRef = useRef<boolean>(false);
 
   const [lastBill, setLastBill] = useState<any>(() => getShopJson<any>('pos_last_bill', null, shopData?.shopId));
+
+  // Custom Amount Item State (for small / unlisted items)
+  const [showCustomAmountModal, setShowCustomAmountModal] = useState(false);
+  const [customItemName, setCustomItemName] = useState('');
+  const [customItemAmount, setCustomItemAmount] = useState('');
+  const [customItemQty, setCustomItemQty] = useState('1');
 
   // Camera Scanner State
   const [showScanner, setShowScanner] = useState(false);
@@ -1036,6 +1043,58 @@ export default function POS() {
     }));
   };
 
+  const openCustomAmountModal = () => {
+    setCustomItemName('');
+    setCustomItemAmount('');
+    setCustomItemQty('1');
+    setShowCustomAmountModal(true);
+  };
+
+  const handleAddCustomAmount = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const amt = Math.round((parseFloat(customItemAmount) || 0) * 100) / 100;
+    const qty = Math.max(1, Math.round((parseFloat(customItemQty) || 1) * 1000) / 1000);
+    if (amt <= 0) {
+      alert('Please enter a valid amount greater than ₹0.');
+      return;
+    }
+    const itemName = customItemName.trim() || `General Item (₹${amt})`;
+    const customId = `custom_${
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().slice(0, 8)
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+    }`;
+    const customCartItem: CartItem = {
+      id: customId,
+      name: itemName,
+      category: 'Miscellaneous',
+      brand: '',
+      unit: 'pcs',
+      purchasePrice: 0,
+      sellingPrice: amt,
+      mrp: amt,
+      gst: 0,
+      stock: 999999,
+      minStock: 0,
+      sku: '',
+      barcode: '',
+      isLoose: false,
+      createdAt: new Date().toISOString(),
+      qty,
+      rateType: 'retail',
+      originalPrice: amt
+    };
+
+    setCart(prev => [...prev, customCartItem]);
+    setLastAddedId(customId);
+    setLastAddedInfo({ id: customId, name: itemName, price: amt, qty, time: Date.now() });
+    playAddSound();
+    setShowCustomAmountModal(false);
+    setCustomItemName('');
+    setCustomItemAmount('');
+    setCustomItemQty('1');
+  };
+
   // Open Sales Return Modal
   const openReturnModal = async () => {
     setShowReturnModal(true);
@@ -1288,15 +1347,33 @@ export default function POS() {
     cashTenderedVal?: number,
     changeReturnVal?: number
   ) => {
-    if (!shopData?.shopId || cart.length === 0) return;
-    
+    if (!shopData?.shopId || cart.length === 0 || checkoutLockRef.current) return;
+    checkoutLockRef.current = true;
     setCheckoutLoading(true);
+
     try {
+      const nowIso = new Date().toISOString();
+      const txId = crypto.randomUUID();
+      const cartSnapshot = [...cart];
+
+      // Strip heavy non-billing fields (base64 imageUrl / variants) so checkout payloads are tiny (~1-2 KB)
+      const slimItems = cartSnapshot.map((it) => {
+        const { imageUrl: _img, variants: _vars, ...rest } = it as any;
+        return rest;
+      });
+
       let finalCustomerId = selectedCustomer?.id || null;
+      let newCustomerPayload: any = undefined;
       const phoneToSend = cleanPhone(customerPhone.trim() || selectedCustomer?.phone || '');
       const nameToSend = customerName.trim() || selectedCustomer?.name || '';
+      const udharDelta =
+        paymentMethod === 'udhar'
+          ? total
+          : paymentMethod === 'split' && splitAmounts?.udhar
+          ? Number(splitAmounts.udhar) || 0
+          : 0;
 
-      // 1. Check or Create Customer if phone is provided
+      // 1. Resolve or prepare customer without blocking checkout on network round-trips
       if (phoneToSend) {
         if (!finalCustomerId) {
           const matchedCust = customers.find(c => cleanPhone(c.phone || '') === phoneToSend);
@@ -1310,50 +1387,69 @@ export default function POS() {
           if (existing) {
             const shouldUpdateName = nameToSend && (existing.name === 'New Customer' || !existing.name);
             if (shouldUpdateName || customerAadhar || customerPhoto) {
-              await api.customers.update(finalCustomerId, {
+              const updatedCust = {
                 ...existing,
                 name: shouldUpdateName ? nameToSend : existing.name,
                 aadharNumber: customerAadhar || existing.aadharNumber,
                 photoUrl: customerPhoto || existing.photoUrl
-              });
+              };
+              api.customers.update(finalCustomerId, updatedCust).catch(() => {});
             }
           }
         } else {
           finalCustomerId = crypto.randomUUID();
-          const newCust = {
+          newCustomerPayload = {
             id: finalCustomerId,
             name: nameToSend || 'New Customer',
             phone: phoneToSend,
-            aadharNumber: customerAadhar,
-            photoUrl: customerPhoto,
+            aadharNumber: customerAadhar || null,
+            photoUrl: customerPhoto || null,
             address: '',
             balance: 0,
-            createdAt: new Date().toISOString()
+            createdAt: nowIso
           };
-          await api.customers.create(newCust);
-          setCustomers(prev => [...prev, newCust as Customer]);
         }
       }
 
-      const txId = crypto.randomUUID();
+      // Optimistically update local customers list & Udhar balance immediately
+      if (newCustomerPayload || finalCustomerId) {
+        setCustomers((prev) => {
+          let next = prev;
+          if (newCustomerPayload) {
+            next = [...prev, { ...newCustomerPayload, balance: udharDelta } as Customer];
+          } else if (finalCustomerId) {
+            next = prev.map((c) =>
+              c.id === finalCustomerId
+                ? {
+                    ...c,
+                    balance: Number(c.balance || 0) + udharDelta,
+                    visits: Number(c.visits || 0) + 1
+                  }
+                : c
+            );
+          }
+          setShopJson('pos_customers_cache', next, shopData.shopId);
+          return next;
+        });
+      }
 
-      // 2. Create Sale
-      await api.transactions.create({
-        id: txId,
-        subtotal: subtotal,
-        discountAmount: discountAmount,
-        totalAmount: total,
-        taxAmount: tax,
-        items: cart,
-        paymentMethod: paymentMethod,
-        splitAmounts: splitAmounts,
-        cashTendered: cashTenderedVal,
-        changeReturn: changeReturnVal,
-        customerId: finalCustomerId,
-        createdAt: new Date().toISOString()
-      });
+      // Optimistically decrement local product stock so POS inventory reflects the sale immediately
+      const qtyDecMap = new Map<string, number>();
+      for (const it of slimItems) {
+        if (it?.id && it?.qty) {
+          qtyDecMap.set(it.id, (qtyDecMap.get(it.id) || 0) + Number(it.qty));
+        }
+      }
+      if (qtyDecMap.size > 0) {
+        setProducts((prev) =>
+          prev.map((p) => {
+            const dec = qtyDecMap.get(p.id);
+            return dec ? { ...p, stock: Number(p.stock || 0) - dec } : p;
+          })
+        );
+      }
 
-      // Cache full receipt in localStorage for instant offline access
+      // Cache full receipt in IndexedDB for instant offline access
       try {
         const fullReceiptObj = {
           id: txId,
@@ -1361,7 +1457,7 @@ export default function POS() {
           discountAmount,
           totalAmount: total,
           taxAmount: tax,
-          items: [...cart],
+          items: slimItems,
           paymentMethod,
           splitAmounts,
           cashTendered: cashTenderedVal,
@@ -1373,13 +1469,12 @@ export default function POS() {
           shopPhone: shopData?.phone || '',
           shopAddress: shopData?.address || '',
           shopGstNumber: (isGstActive && shopData?.gstNumber) ? shopData.gstNumber : '',
-          createdAt: new Date().toISOString()
+          createdAt: nowIso
         };
-        // Persist to high-capacity IndexedDB storage engine
         saveReceiptOffline(txId, fullReceiptObj).catch(() => {});
-      } catch (cacheErr) {}
+      } catch {}
 
-      // Save result for the success modal & last-bill re-print
+      // Save result for the success modal & instant auto-print BEFORE waiting on cloud network
       const billDataToSave = {
         id: txId,
         subtotal,
@@ -1390,11 +1485,11 @@ export default function POS() {
         splitAmounts: splitAmounts,
         cashTendered: cashTenderedVal,
         changeReturn: changeReturnVal,
-        items: [...cart],
+        items: slimItems,
         customerName: nameToSend,
         customerPhone: phoneToSend,
         loyaltyPointsEarned: Math.floor(total / 100),
-        createdAt: new Date().toISOString()
+        createdAt: nowIso
       };
       setLastBill(billDataToSave);
       setShopJson('pos_last_bill', billDataToSave, shopData?.shopId);
@@ -1424,7 +1519,7 @@ export default function POS() {
       // Auto-send WhatsApp bill silently after configured delay if customer phone is provided (10 digits).
       const billDelay = Math.max(0, Number((shopData as any)?.settings?.billDelaySeconds ?? 5));
       if (canAccess('whatsapp_bills') && phoneToSend.length === 10) {
-        const billMsg = buildWhatsAppBillText(txId, total, phoneToSend, [...cart], discountAmount, paymentMethod, nameToSend);
+        const billMsg = buildWhatsAppBillText(txId, total, phoneToSend, cartSnapshot, discountAmount, paymentMethod, nameToSend);
         if (billDelay === 0) {
           dispatchWhatsAppBill(phoneToSend, billMsg, txId);
         } else {
@@ -1434,7 +1529,7 @@ export default function POS() {
         }
       }
 
-      // Clear cart on success
+      // Clear cart immediately so cashier is ready for the next customer with 0ms wait
       setCart([]);
       setCashTendered('');
       setCartCashReceived('');
@@ -1447,11 +1542,33 @@ export default function POS() {
       setCustomerPhoto('');
       setDiscountValue('');
       setShowMobileCart(false);
+
+      // Persist transaction (and any new customer) to backend in the background with automatic offline queue fallback
+      api.transactions.create({
+        id: txId,
+        subtotal: subtotal,
+        discountAmount: discountAmount,
+        totalAmount: total,
+        taxAmount: tax,
+        items: slimItems,
+        paymentMethod: paymentMethod,
+        splitAmounts: splitAmounts,
+        cashTendered: cashTenderedVal,
+        changeReturn: changeReturnVal,
+        customerId: finalCustomerId,
+        ...(newCustomerPayload ? { newCustomer: newCustomerPayload } : {}),
+        createdAt: nowIso
+      }).catch((err) => {
+        console.warn('Background transaction sync notice:', err);
+      });
     } catch (error: any) {
       console.error('Checkout failed:', error);
       alert('Checkout failed: ' + (error?.message || 'Please try again.'));
     } finally {
       setCheckoutLoading(false);
+      setTimeout(() => {
+        checkoutLockRef.current = false;
+      }, 200);
     }
   };
 
@@ -1831,8 +1948,9 @@ export default function POS() {
       <div className={`flex-1 flex flex-col gap-3 min-w-0 md:h-full md:overflow-hidden print:hidden ${cart.length > 0 ? 'pb-32' : 'pb-20'} md:pb-0`}>
         {/* Sticky Search & Actions Bar for Mobile & Desktop */}
         <div className="sticky top-0 bg-background/95 backdrop-blur-md pt-0.5 pb-2 z-20">
-          <div className="relative flex items-center">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+          <div className="flex items-center gap-2">
+            <div className="relative flex items-center flex-1 min-w-0">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
             <Input 
               ref={searchInputRef}
               placeholder="Search item, brand, barcode, code... (e.g. Parle, Amul, Santoor)" 
@@ -1920,6 +2038,16 @@ export default function POS() {
                 </Button>
               )}
             </div>
+            </div>
+            <Button
+              type="button"
+              onClick={openCustomAmountModal}
+              className="h-11 sm:h-12 md:h-14 px-3 sm:px-4 rounded-xl sm:rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs sm:text-sm shadow-xs shrink-0 flex items-center gap-1.5 whitespace-nowrap"
+              title="Add custom amount item directly to bill"
+            >
+              <Plus className="h-4 w-4 shrink-0" />
+              <span>Custom ₹</span>
+            </Button>
           </div>
         </div>
 
@@ -2291,7 +2419,15 @@ export default function POS() {
           <h2 className="font-bold text-xl flex items-center gap-2">
             <ShoppingCart className="h-6 w-6 text-primary" /> Current Bill ({cart.length})
           </h2>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={openCustomAmountModal}
+              className="text-xs h-8 px-2 border-amber-400 text-amber-700 bg-amber-50 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-300 dark:bg-amber-950/40 flex items-center gap-1 font-bold"
+            >
+              <Plus className="h-3.5 w-3.5" /> Custom ₹
+            </Button>
             {lastBill && (
               <Button 
                 variant="outline" 
@@ -2318,7 +2454,16 @@ export default function POS() {
               </span>
             )}
           </h2>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={openCustomAmountModal}
+              className="text-xs h-8 px-2.5 border-amber-400 text-amber-700 bg-amber-50 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-300 dark:bg-amber-950/40 flex items-center gap-1 font-bold"
+              title="Add custom amount item to bill"
+            >
+              <Plus className="h-3.5 w-3.5" /> Custom ₹
+            </Button>
             {lastBill && (
               <Button 
                 variant="outline" 
@@ -2360,6 +2505,14 @@ export default function POS() {
               <ShoppingCart className="h-12 w-12 opacity-20" />
               <p>Cart is empty</p>
               <p className="text-xs">Scan a barcode to add products</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={openCustomAmountModal}
+                className="mt-2 text-xs font-bold border-amber-400 text-amber-700 bg-amber-50 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-300 dark:bg-amber-950/40 flex items-center gap-1.5 shadow-xs"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Custom Amount (₹)
+              </Button>
               {lastBill && (
                 <Button 
                   variant="outline" 
@@ -2412,6 +2565,11 @@ export default function POS() {
                           {itemIsWeight && (
                             <span className="text-[10px] bg-amber-500 text-white font-black px-2 py-0.5 rounded shadow-2xs">
                               Loose Item
+                            </span>
+                          )}
+                          {String(item.id).startsWith('custom_') && (
+                            <span className="text-[10px] bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 border border-amber-300 dark:border-amber-700 font-bold px-1.5 py-0.5 rounded">
+                              Custom ₹
                             </span>
                           )}
                           {isPackRateActive && (
@@ -3572,7 +3730,13 @@ export default function POS() {
         const shopGst = (isGstActive && activeShop.gstNumber) ? activeShop.gstNumber : '';
         const formattedDate = new Date(checkoutResult.createdAt || Date.now()).toLocaleDateString('en-IN');
         const formattedTime = new Date(checkoutResult.createdAt || Date.now()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-        const hwPaperSize = getShopJson<any>('hardware_settings', null, (activeShop as any)?.shopId || shopData?.shopId)?.paperSize;
+        const hwSettings = getShopJson<any>('hardware_settings', null, (activeShop as any)?.shopId || shopData?.shopId);
+        const hwPaperSize = hwSettings?.paperSize;
+        const showReturnBarcode = Boolean(
+          hwSettings?.showReturnBarcode !== undefined
+            ? hwSettings.showReturnBarcode
+            : ((activeShop as any)?.settings?.showReturnBarcode ?? (shopData as any)?.settings?.showReturnBarcode ?? false)
+        );
         const paperSpec: '58mm' | '80mm' =
           hwPaperSize === '58mm' || (activeShop as any)?.settings?.paperSize === '58mm' || (activeShop as any)?.receiptPaperSize === '58mm'
             ? '58mm'
@@ -3776,7 +3940,7 @@ export default function POS() {
               const merchantName = String(activeShop?.shopName || activeShop?.name || 'Kirana Store').trim();
               const billInvId = String(checkoutResult.id || '').slice(-8).toUpperCase();
 
-              if (!effectiveUpiId || upiPayAmount <= 0) return null;
+              if (!isUpiBill || !effectiveUpiId || upiPayAmount <= 0) return null;
 
               const upiQrUri = `upi://pay?pa=${encodeURIComponent(effectiveUpiId)}&pn=${encodeURIComponent(merchantName)}&am=${upiPayAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent('Bill ' + billInvId)}`;
               const qrDimension = paperSpec === '58mm' ? 100 : 120;
@@ -3804,33 +3968,35 @@ export default function POS() {
               );
             })()}
 
-            {/* UNIQUE BILL BARCODE FOR RETURN / SCAN */}
-            <div style={{ textAlign: 'center', margin: '6px 0 3px 0', borderTop: '1px dashed #000', paddingTop: '5px' }}>
-              <svg 
-                id="receipt-bill-barcode"
-                ref={(el) => {
-                  if (el && checkoutResult?.id) {
-                    try {
-                      JsBarcode(el, checkoutResult.id.slice(-12).toUpperCase(), {
-                        format: 'CODE128',
-                        width: paperSpec === '58mm' ? 1.15 : 1.45,
-                        height: 36,
-                        displayValue: true,
-                        fontSize: 10,
-                        margin: 0,
-                        textMargin: 2
-                      });
-                    } catch (err) {
-                      console.warn('Bill barcode render notice:', err);
+            {/* UNIQUE BILL BARCODE FOR RETURN / SCAN (Controlled via Settings) */}
+            {showReturnBarcode && (
+              <div style={{ textAlign: 'center', margin: '6px 0 3px 0', borderTop: '1px dashed #000', paddingTop: '5px' }}>
+                <svg 
+                  id="receipt-bill-barcode"
+                  ref={(el) => {
+                    if (el && checkoutResult?.id) {
+                      try {
+                        JsBarcode(el, checkoutResult.id.slice(-12).toUpperCase(), {
+                          format: 'CODE128',
+                          width: paperSpec === '58mm' ? 1.15 : 1.45,
+                          height: 36,
+                          displayValue: true,
+                          fontSize: 10,
+                          margin: 0,
+                          textMargin: 2
+                        });
+                      } catch (err) {
+                        console.warn('Bill barcode render notice:', err);
+                      }
                     }
-                  }
-                }}
-                style={{ width: '100%', maxWidth: barcodeMaxWidth, height: 'auto', margin: '0 auto', display: 'block' }}
-              />
-              <div style={{ fontSize: '9.5px', fontWeight: 'bold', marginTop: '2px', color: '#000' }}>
-                Scan Barcode for Return / Exchange
+                  }}
+                  style={{ width: '100%', maxWidth: barcodeMaxWidth, height: 'auto', margin: '0 auto', display: 'block' }}
+                />
+                <div style={{ fontSize: '9.5px', fontWeight: 'bold', marginTop: '2px', color: '#000' }}>
+                  Scan Barcode for Return / Exchange
+                </div>
               </div>
-            </div>
+            )}
 
             {/* FOOTER */}
             <div style={{ textAlign: 'center', marginTop: '5px', paddingBottom: '2mm', fontSize: '11.5px', lineHeight: '1.3', fontWeight: 'bold' }}>
@@ -4078,6 +4244,135 @@ export default function POS() {
               </Button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Custom Amount Item Modal (Unlisted / Small Products) */}
+      {showCustomAmountModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <form
+            onSubmit={handleAddCustomAmount}
+            className="bg-card text-foreground border border-border rounded-2xl shadow-2xl w-full max-w-md p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-border">
+              <div>
+                <h3 className="text-base font-bold flex items-center gap-2">
+                  <Coins className="h-4 w-4 text-amber-500" /> Add Custom Amount
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Quickly add small or unlisted items directly to the bill
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 rounded-full"
+                onClick={() => setShowCustomAmountModal(false)}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-xs font-bold block">Amount per Item (₹) *</Label>
+              <Input
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="0.01"
+                autoFocus
+                placeholder="e.g. 5, 10, 25"
+                value={customItemAmount}
+                onChange={(e) => setCustomItemAmount(e.target.value)}
+                className="h-12 text-xl font-black"
+                required
+              />
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {[2, 5, 10, 15, 20, 30, 50, 100].map((amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    onClick={() => setCustomItemAmount(String(amt))}
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-bold transition-colors ${
+                      Number(customItemAmount) === amt
+                        ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                        : 'bg-muted hover:bg-amber-50 dark:hover:bg-amber-950/40 border-border text-foreground'
+                    }`}
+                  >
+                    ₹{amt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2 space-y-1.5">
+                <Label className="text-xs font-semibold block">Item Name (Optional)</Label>
+                <Input
+                  type="text"
+                  placeholder="General Item"
+                  value={customItemName}
+                  onChange={(e) => setCustomItemName(e.target.value)}
+                  className="h-10 text-sm"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold block">Quantity</Label>
+                <Input
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  step="1"
+                  value={customItemQty}
+                  onChange={(e) => setCustomItemQty(e.target.value)}
+                  className="h-10 text-sm font-bold text-center"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {['General Item', 'Carry Bag', 'Loose Candy', 'Small Packet', 'Tea / Snack'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setCustomItemName(preset)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    customItemName === preset
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-muted/60 hover:bg-muted border-border text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 flex items-center justify-between text-xs">
+              <span className="text-muted-foreground font-semibold">Line Total:</span>
+              <span className="text-lg font-black text-emerald-600 dark:text-emerald-400">
+                ₹{((parseFloat(customItemAmount) || 0) * Math.max(1, parseFloat(customItemQty) || 1)).toFixed(2)}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setShowCustomAmountModal(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold px-4"
+              >
+                Add to Bill
+              </Button>
+            </div>
+          </form>
         </div>
       )}
     </div>

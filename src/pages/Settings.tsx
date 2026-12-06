@@ -59,6 +59,7 @@ export default function Settings() {
     paperSize: '80mm',
     printerType: 'usb',
     autoPrintReceipt: true,
+    showReturnBarcode: false,
     receiptHeader: '',
     receiptFooter: '',
     bluetoothDeviceName: '',
@@ -214,6 +215,11 @@ export default function Settings() {
         paperSize: localHardware.paperSize || settings.paperSize || (shopData as any).receiptPaperSize || '80mm',
         printerType: localHardware.printerType || settings.printerType || 'usb',
         autoPrintReceipt: localHardware.autoPrintReceipt !== undefined ? localHardware.autoPrintReceipt : (settings.autoPrintReceipt !== false),
+        showReturnBarcode: Boolean(
+          localHardware.showReturnBarcode !== undefined
+            ? localHardware.showReturnBarcode
+            : (settings.showReturnBarcode ?? false)
+        ),
         receiptHeader: localHardware.receiptHeader !== undefined ? localHardware.receiptHeader : (settings.receiptHeader || (shopData as any).receiptHeader || ''),
         receiptFooter: localHardware.receiptFooter !== undefined ? localHardware.receiptFooter : (settings.receiptFooter || (shopData as any).receiptFooter || ''),
         bluetoothDeviceName: localHardware.bluetoothDeviceName || settings.bluetoothDeviceName || '',
@@ -381,6 +387,19 @@ export default function Settings() {
     } finally {
       setSavingHardware(false);
     }
+  };
+
+  const handleToggleReturnBarcode = (nextVal: boolean) => {
+    const nextHw = { ...hardwareSettings, showReturnBarcode: nextVal };
+    setHardwareSettings(nextHw);
+    if (!shopData?.shopId) return;
+    setShopJson('hardware_settings', nextHw, shopData.shopId);
+    const mergedSettings = buildMergedSettings({ showReturnBarcode: nextVal });
+    updateShopData({
+      ...(shopData as any),
+      settings: mergedSettings
+    });
+    api.shops.update({ settings: mergedSettings }).catch(() => {});
   };
 
   const handleStartWhatsapp = async () => {
@@ -945,6 +964,7 @@ export default function Settings() {
       <HardwareSettingsTab
         hardwareSettings={hardwareSettings}
         setHardwareSettings={setHardwareSettings}
+        onToggleReturnBarcode={handleToggleReturnBarcode}
         bluetoothConnecting={bluetoothConnecting}
         handleConnectBluetooth={handleConnectBluetooth}
         handlePrintTestReceipt={handlePrintTestReceipt}

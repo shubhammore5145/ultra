@@ -19,6 +19,7 @@ export interface HardwareSettingsState {
   paperSize: string;
   printerType: string;
   autoPrintReceipt: boolean;
+  showReturnBarcode: boolean;
   receiptHeader: string;
   receiptFooter: string;
   bluetoothDeviceName: string;
@@ -29,6 +30,7 @@ export interface HardwareSettingsState {
 interface HardwareSettingsTabProps {
   hardwareSettings: HardwareSettingsState;
   setHardwareSettings: React.Dispatch<React.SetStateAction<HardwareSettingsState>>;
+  onToggleReturnBarcode?: (nextVal: boolean) => void;
   bluetoothConnecting: boolean;
   handleConnectBluetooth: () => void;
   handlePrintTestReceipt: () => void;
@@ -45,6 +47,7 @@ interface HardwareSettingsTabProps {
 export function HardwareSettingsTab({
   hardwareSettings,
   setHardwareSettings,
+  onToggleReturnBarcode,
   bluetoothConnecting,
   handleConnectBluetooth,
   handlePrintTestReceipt,
@@ -190,6 +193,34 @@ export function HardwareSettingsTab({
               <p className="text-[11px] text-muted-foreground">
                 Enabling auto-print saves cashier time during peak rush hours.
               </p>
+            </div>
+
+            {/* Return / Exchange Barcode Toggle */}
+            <div className="space-y-2 md:col-span-2 pt-2 border-t border-border/60">
+              <Label className="text-xs font-semibold flex items-center gap-1.5">
+                <Barcode className="h-3.5 w-3.5 text-primary" /> Return / Exchange Barcode on Printed Bills
+              </Label>
+              <div className="flex items-center gap-3 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !hardwareSettings.showReturnBarcode;
+                    if (onToggleReturnBarcode) {
+                      onToggleReturnBarcode(next);
+                    } else {
+                      setHardwareSettings(prev => ({ ...prev, showReturnBarcode: next }));
+                    }
+                  }}
+                  className={`relative w-12 h-6 rounded-full transition-colors shrink-0 ${hardwareSettings.showReturnBarcode ? 'bg-green-500' : 'bg-gray-300 dark:bg-gray-600'}`}
+                >
+                  <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${hardwareSettings.showReturnBarcode ? 'translate-x-6' : ''}`} />
+                </button>
+                <span className="text-xs font-medium">
+                  {hardwareSettings.showReturnBarcode
+                    ? 'ON — Return barcode will print at the bottom of bills'
+                    : 'OFF — Hidden on bills (turn ON anytime if you scan bills for returns)'}
+                </span>
+              </div>
             </div>
 
             {/* Receipt Header & Footer */}

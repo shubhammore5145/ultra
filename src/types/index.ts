@@ -43,8 +43,12 @@ export interface Product {
   id: string;
   name: string;
   category: string;
+  subcategory?: string;
   brand: string;
   unit: string;
+  weight?: string;
+  packaging?: string;
+  source?: string;
   purchasePrice: number;
   sellingPrice: number;
   wholesalePrice?: number;
@@ -91,6 +95,9 @@ export interface Transaction {
   customerId?: string;
   customerName?: string;
   customerPhone?: string;
+  loyaltyPointsRedeemed?: number;
+  loyaltyPointsEarned?: number;
+  roundOffAmount?: number;
   isDeleted?: number | boolean;
   deletedAt?: string;
   createdAt: string; // ISO string
@@ -113,6 +120,7 @@ export interface Customer {
   phone: string;
   address: string;
   balance: number; // Positive means they owe money (Udhar)
+  creditLimit?: number | null;
   loyaltyPoints?: number;
   visits?: number;
   totalSpent?: number;
@@ -237,4 +245,28 @@ export interface CashCounterClosing {
   discrepancy: number; // actual - expected
   notes?: string;
   closedAt: string;
+}
+
+export interface SupplierPayment {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  amount: number;
+  paymentMethod: string;
+  paymentDate: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorUid?: string | null;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  entityType: string;
+  entityId?: string | null;
+  summary: string;
+  details?: Record<string, any> | null;
+  createdAt: string;
 }

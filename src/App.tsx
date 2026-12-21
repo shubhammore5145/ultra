@@ -29,6 +29,7 @@ const Analytics = lazy(() => import('./pages/Analytics'));
 const StaffManagement = lazy(() => import('./pages/StaffManagement'));
 const SuperAdmin = lazy(() => import('./pages/SuperAdmin'));
 const SalesReturn = lazy(() => import('./pages/SalesReturn'));
+const FeaturesGuide = lazy(() => import('./pages/FeaturesGuide'));
 
 // Clean loading placeholder during code-split bundle fetching
 function PageFallback() {
@@ -85,6 +86,7 @@ function App() {
 
                   {/* Common Utilities */}
                   <Route path="/notifications" element={<Notifications />} />
+                  <Route path="/guide" element={<FeaturesGuide />} />
                   <Route path="/support" element={<Support />} />
                 </Route>
               </Route>

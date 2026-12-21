@@ -3,7 +3,7 @@ import {
   BarChart3, TrendingUp, DollarSign, Loader2, 
   Download, FileSpreadsheet, Banknote, 
   ShieldCheck, PieChart as PieIcon,
-  ShoppingBag, Printer, Search, MessageCircle, Calendar
+  ShoppingBag, Printer, Search, MessageCircle, Calendar, History, RefreshCw
 } from 'lucide-react';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, 
@@ -15,7 +15,7 @@ import { sendOrFallbackWhatsApp } from '../lib/whatsappDispatch';
 import { useAuth } from '../contexts/AuthContext';
 import { usePlan } from '../contexts/PlanContext';
 import { Button } from '../components/ui/button';
-import type { Transaction, Product, Expense, Customer } from '../types';
+import type { Transaction, Product, Expense, Customer, AuditLogEntry } from '../types';
 
 
 export default function Reports() {
@@ -25,10 +25,13 @@ export default function Reports() {
   const [products, setProducts] = useState<Product[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditFilter, setAuditFilter] = useState<string>('all');
   const [loading, setLoading] = useState(true);
 
   // Filter state
-  const [activeTab, setActiveTab] = useState<'invoices' | 'analytics' | 'payments' | 'gstr1' | 'products' | 'udharAging' | 'exports'>('invoices');
+  const [activeTab, setActiveTab] = useState<'invoices' | 'analytics' | 'payments' | 'gstr1' | 'products' | 'udharAging' | 'exports' | 'audit'>('invoices');
   const [dateFilter, setDateFilter] = useState<'today' | '7days' | 'thisMonth' | 'lastMonth' | 'customMonth' | 'all'>('all');
   const [customMonth, setCustomMonth] = useState<string>(new Date().toISOString().slice(0, 7));
   const [invoiceSearch, setInvoiceSearch] = useState('');
@@ -68,6 +71,24 @@ export default function Reports() {
     
     fetchData();
   }, [shopData?.shopId]);
+
+  const loadAuditLogs = async (entityType = auditFilter) => {
+    setAuditLoading(true);
+    try {
+      const rows = await api.auditLogs.list({ limit: 250, entityType });
+      setAuditLogs(Array.isArray(rows) ? rows : []);
+    } catch (err) {
+      console.warn('Failed to load audit logs:', err);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'audit') {
+      loadAuditLogs(auditFilter);
+    }
+  }, [activeTab, auditFilter, shopData?.shopId]);
 
   // Filter transactions by selected date range
   const filteredSales = useMemo(() => {
@@ -323,6 +344,65 @@ export default function Reports() {
     downloadBlob(csvContent, `Sales_Register_${dateFilter}_${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
+  const exportMonthlyCAExcel = async () => {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.utils.book_new();
+
+    const salesSheetRows = filteredSales.map(s => ({
+      'Invoice ID': `#${String(s.id || '').slice(-8).toUpperCase()}`,
+      'Date & Time': s.createdAt ? new Date(s.createdAt).toLocaleString('en-IN') : '',
+      'Payment Mode': (s.paymentMethod || 'cash').toUpperCase(),
+      'Customer': (s as any).customerName || 'Walk-in',
+      'Phone': (s as any).customerPhone || '',
+      'Items': Array.isArray(s.items) ? s.items.length : 0,
+      'Subtotal (₹)': Number((s.subtotal ?? s.totalAmount ?? 0).toFixed(2)),
+      'Tax (₹)': Number((s.taxAmount || 0).toFixed(2)),
+      'Discount (₹)': Number((s.discountAmount || 0).toFixed(2)),
+      'Total (₹)': Number((s.totalAmount || 0).toFixed(2))
+    }));
+    const wsSales = XLSX.utils.json_to_sheet(
+      salesSheetRows.length > 0 ? salesSheetRows : [{ Note: 'No invoices in selected period' }]
+    );
+    XLSX.utils.book_append_sheet(wb, wsSales, 'Sales Register');
+
+    const gstrRows = Object.entries(gstr1Data).map(([slab, val]) => ({
+      'Tax Slab': slab,
+      'Taxable Value (₹)': Number(val.taxable.toFixed(2)),
+      'CGST (₹)': Number(val.cgst.toFixed(2)),
+      'SGST (₹)': Number(val.sgst.toFixed(2)),
+      'Total Tax (₹)': Number(val.totalTax.toFixed(2)),
+      'Gross Invoice Value (₹)': Number(val.invoiceTotal.toFixed(2))
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(gstrRows), 'GSTR-1 Summary');
+
+    const expRows = filteredExpenses.map(e => ({
+      'Date': e.date ? new Date(e.date).toLocaleDateString('en-IN') : '',
+      'Category': e.category,
+      'Description': e.description || '',
+      'Amount (₹)': Number((e.amount || 0).toFixed(2))
+    }));
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(expRows.length > 0 ? expRows : [{ Note: 'No expenses in selected period' }]),
+      'Expenses'
+    );
+
+    const prodRows = analytics.allItems.map(it => ({
+      'Product Name': it.name,
+      'Qty Sold': Number((it.qty || 0).toFixed(2)),
+      'Revenue (₹)': Number((it.revenue || 0).toFixed(2)),
+      'GST Rate (%)': Number(it.gstRate || 0)
+    }));
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(prodRows.length > 0 ? prodRows : [{ Note: 'No product sales in selected period' }]),
+      'Product Summary'
+    );
+
+    const periodTag = dateFilter === 'customMonth' ? customMonth : dateFilter;
+    XLSX.writeFile(wb, `CA_Monthly_Accounts_${periodTag}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
   const downloadBlob = (content: string, filename: string) => {
     const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
@@ -511,7 +591,16 @@ export default function Reports() {
             activeTab === 'exports' ? 'border-primary text-primary font-bold' : 'border-transparent text-muted-foreground hover:text-foreground'
           }`}
         >
-          📥 CSV Export Center
+          📥 CSV & Excel Export Center
+        </button>
+
+        <button
+          onClick={() => setActiveTab('audit')}
+          className={`pb-2 px-3 border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+            activeTab === 'audit' ? 'border-primary text-primary font-bold' : 'border-transparent text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          🕵️ Audit Log
         </button>
       </div>
 
@@ -942,6 +1031,110 @@ export default function Reports() {
               <Download className="h-4 w-4 mr-2" /> Download Sales Register CSV
             </Button>
           </div>
+
+          <div className="kirana-card p-6 space-y-3 md:col-span-2 border-blue-200 dark:border-blue-900">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-xl bg-blue-500/10 text-blue-600 flex items-center justify-center">
+                  <FileSpreadsheet className="h-5 w-5" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-base">CA Monthly Complete Excel Workbook (.xlsx)</h4>
+                  <p className="text-xs text-muted-foreground">
+                    4-sheet workbook: Sales Register, GSTR-1 Summary, Expenses & Product Summary (uses currently selected date/month filter)
+                  </p>
+                </div>
+              </div>
+              <Button onClick={exportMonthlyCAExcel} className="bg-blue-600 hover:bg-blue-700 text-white font-bold">
+                <Download className="h-4 w-4 mr-2" /> Download CA Excel (.xlsx)
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── TAB 7: CASHIER & OWNER ACTION AUDIT LOG ─── */}
+      {activeTab === 'audit' && (
+        <div className="kirana-card p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-3">
+            <div>
+              <h3 className="text-base font-bold flex items-center gap-2">
+                <History className="h-5 w-5 text-primary" /> Cashier & Staff Action Audit Log
+              </h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Tracks price/stock changes, deleted bills or products, and supplier settlements.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              {(['all', 'product', 'transaction', 'supplier'] as const).map((et) => (
+                <button
+                  key={et}
+                  type="button"
+                  onClick={() => setAuditFilter(et)}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    auditFilter === et
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'bg-muted/50 text-muted-foreground border-border hover:text-foreground'
+                  }`}
+                >
+                  {et === 'all' ? 'All Actions' : et === 'product' ? 'Products' : et === 'transaction' ? 'Bills' : 'Suppliers'}
+                </button>
+              ))}
+              <Button size="sm" variant="outline" onClick={() => loadAuditLogs(auditFilter)} disabled={auditLoading}>
+                <RefreshCw className={`h-3.5 w-3.5 mr-1 ${auditLoading ? 'animate-spin' : ''}`} /> Refresh
+              </Button>
+            </div>
+          </div>
+
+          {auditLoading ? (
+            <div className="py-12 flex justify-center">
+              <Loader2 className="h-6 w-6 animate-spin text-primary" />
+            </div>
+          ) : auditLogs.length === 0 ? (
+            <div className="py-10 text-center text-xs text-muted-foreground">
+              No audit log entries recorded yet for this filter.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-muted/50 text-muted-foreground uppercase text-[10px] font-bold border-b">
+                  <tr>
+                    <th className="py-2.5 px-3">Date & Time</th>
+                    <th className="py-2.5 px-3">User / Role</th>
+                    <th className="py-2.5 px-3">Action</th>
+                    <th className="py-2.5 px-3">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {auditLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-muted/30">
+                      <td className="py-2.5 px-3 font-mono text-muted-foreground whitespace-nowrap">
+                        {new Date(log.createdAt).toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-foreground whitespace-nowrap">
+                        {log.actorName}{' '}
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono">
+                          {log.actorRole}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                          log.action.includes('delete')
+                            ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                            : log.action.includes('payment')
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                        }`}>
+                          {log.action.replace(/_/g, ' ')}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-foreground">{log.summary}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>

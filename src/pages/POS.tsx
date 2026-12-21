@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Input } from '../components/ui/input';
 import { Button } from '../components/ui/button';
 import { Label } from '../components/ui/label';
@@ -8,7 +8,7 @@ import {
   Loader2, X, CheckCircle2, MessageCircle, Mic, Camera, Printer, 
   Barcode, Smartphone, Sparkles, User, AlertTriangle, UserCheck,
   RotateCcw, BadgePercent, Calculator,
-  Coins
+  Coins, Globe, Clock, Flame, Gift, BarChart3, ChevronDown, ChevronUp, ShieldAlert
 } from 'lucide-react';
 import { CameraScanner } from '../components/CameraScanner';
 import Tesseract from 'tesseract.js';
@@ -16,6 +16,8 @@ import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { usePlan } from '../contexts/PlanContext';
 import type { Product, CartItem, Customer, SalesReturn } from '../types';
+import { lookupProductByBarcode, type ExternalProductCandidate } from '../lib/externalProductLookup';
+import { ProductDbSearchModal } from '../components/products/ProductDbSearchModal';
 import { compressImage } from '../lib/imageCompressor';
 import { getBillItemsReturnStatus, roundQty } from '../lib/salesReturnUtils';
 import { printReceiptElementThermal, getConfiguredPaperSize, printReturnVoucherThermal } from '../lib/printThermalHtml';
@@ -27,11 +29,27 @@ import { formatWhatsAppBillText } from '../lib/whatsappBillText';
 import JsBarcode from 'jsbarcode';
 import { QRCodeSVG } from 'qrcode.react';
 
-const playSoundboxAlert = (amount: number, method: string) => {
+let _sharedAudioCtx: AudioContext | null = null;
+function getSharedAudioCtx(): AudioContext | null {
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (AudioCtx) {
-      const audioCtx = new AudioCtx();
+    if (!AudioCtx) return null;
+    if (!_sharedAudioCtx || _sharedAudioCtx.state === 'closed') {
+      _sharedAudioCtx = new AudioCtx();
+    }
+    if (_sharedAudioCtx.state === 'suspended') {
+      _sharedAudioCtx.resume().catch(() => {});
+    }
+    return _sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+const playSoundboxAlert = (amount: number, method: string) => {
+  try {
+    const audioCtx = getSharedAudioCtx();
+    if (audioCtx) {
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       osc.connect(gain);
@@ -200,6 +218,7 @@ export default function POS() {
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [visibleProductLimit, setVisibleProductLimit] = useState(60);
   
   // Customer Selection & Auto-suggest State
   const [customers, setCustomers] = useState<Customer[]>(() => {
@@ -219,6 +238,46 @@ export default function POS() {
   const [showMobileCart, setShowMobileCart] = useState(false);
   const [discountType, setDiscountType] = useState<'flat' | 'percent'>('flat');
   const [discountValue, setDiscountValue] = useState('');
+  const [roundOffEnabled, setRoundOffEnabled] = useState(false);
+  const [redeemPoints, setRedeemPoints] = useState(false);
+  const [allowCreditLimitOverride, setAllowCreditLimitOverride] = useState(false);
+  const [showLiveCounter, setShowLiveCounter] = useState<boolean>(() =>
+    Boolean(getShopJson<boolean>('pos_show_live_counter', true, shopData?.shopId))
+  );
+  const [todaySummary, setTodaySummary] = useState<{
+    date: string;
+    bills: number;
+    total: number;
+    cash: number;
+    upi: number;
+    udhar: number;
+  }>(() => {
+    const todayKey = new Date().toDateString();
+    const cached = getShopJson<any>('pos_today_summary', null, shopData?.shopId);
+    if (cached && cached.date === todayKey) return cached;
+    return { date: todayKey, bills: 0, total: 0, cash: 0, upi: 0, udhar: 0 };
+  });
+  const [topSellerCounts, setTopSellerCounts] = useState<Array<{ id: string; count: number }>>(() => {
+    const cached = getShopJson<Array<{ id: string; count: number }>>('pos_top_seller_ids', [], shopData?.shopId);
+    return Array.isArray(cached) ? cached : [];
+  });
+  const [heldBills, setHeldBills] = useState<Array<{
+    id: string;
+    label: string;
+    createdAt: string;
+    cart: CartItem[];
+    customerName: string;
+    customerPhone: string;
+    selectedCustomer: Customer | null;
+    discountType: 'flat' | 'percent';
+    discountValue: string;
+    pricingMode: 'retail' | 'wholesale';
+    total: number;
+  }>>(() => {
+    const saved = getShopJson<any[]>('pos_held_bills', [], shopData?.shopId);
+    return Array.isArray(saved) ? saved : [];
+  });
+  const [showHeldBillsModal, setShowHeldBillsModal] = useState(false);
   const [floatingNotification, setFloatingNotification] = useState('');
   const [liveWaStatus, setLiveWaStatus] = useState<string>('DISCONNECTED');
   const isMountedRef = useRef(true);
@@ -235,9 +294,8 @@ export default function POS() {
 
   const playAddSound = useCallback(() => {
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      const ctx = getSharedAudioCtx();
+      if (!ctx) return;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -290,10 +348,26 @@ export default function POS() {
   const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
   const voiceSupported = !!SpeechRecognition;
 
-  // Quick Add State
+  // Quick Add State (with Automatic Open Food Facts Lookup)
+  const navigate = useNavigate();
   const [quickAddBarcode, setQuickAddBarcode] = useState('');
+  const quickAddBarcodeRef = useRef('');
   const [quickAddName, setQuickAddName] = useState('');
   const [quickAddPrice, setQuickAddPrice] = useState('');
+  const [quickAddPurchasePrice, setQuickAddPurchasePrice] = useState('');
+  const [quickAddMrp, setQuickAddMrp] = useState('');
+  const [quickAddStock, setQuickAddStock] = useState('1');
+  const [quickAddBrand, setQuickAddBrand] = useState('');
+  const [quickAddCategory, setQuickAddCategory] = useState('Other');
+  const [quickAddSubcategory, setQuickAddSubcategory] = useState('');
+  const [quickAddUnit, setQuickAddUnit] = useState('pcs');
+  const [quickAddWeight, setQuickAddWeight] = useState('');
+  const [quickAddPackaging, setQuickAddPackaging] = useState('');
+  const [quickAddImageUrl, setQuickAddImageUrl] = useState('');
+  const [quickAddSource, setQuickAddSource] = useState<string>('manual');
+  const [quickAddLookupStatus, setQuickAddLookupStatus] = useState<'idle' | 'loading' | 'found' | 'not_found' | 'offline' | 'error'>('idle');
+  const [quickAddLookupMessage, setQuickAddLookupMessage] = useState('');
+  const [showDbSearchModal, setShowDbSearchModal] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'barcoded' | 'loose'>('all');
   const [isQuickAdding, setIsQuickAdding] = useState(false);
 
@@ -517,6 +591,80 @@ export default function POS() {
     return () => { isMounted = false; };
   }, [shopData?.shopId]);
 
+  // Background fetch of recent transactions for Live Today Counter + Top-Selling 1-Click Strip
+  useEffect(() => {
+    let isMounted = true;
+    const activeSid = shopData?.shopId;
+    if (!activeSid) return;
+    const timer = setTimeout(async () => {
+      try {
+        const recentTxs = await api.transactions.list({ limit: 300 });
+        if (!Array.isArray(recentTxs) || !isMounted) return;
+        const todayKey = new Date().toDateString();
+        let bills = 0;
+        let totalSum = 0;
+        let cashSum = 0;
+        let upiSum = 0;
+        let udharSum = 0;
+        const freqMap = new Map<string, number>();
+
+        for (const tx of recentTxs) {
+          if (!tx || tx.isDeleted) continue;
+          const dt = tx.createdAt ? new Date(tx.createdAt) : null;
+          if (dt && dt.toDateString() === todayKey) {
+            bills += 1;
+            const amt = Number(tx.totalAmount || 0);
+            totalSum += amt;
+            if (tx.paymentMethod === 'split' && tx.splitAmounts) {
+              cashSum += Number(tx.splitAmounts.cash || 0);
+              upiSum += Number(tx.splitAmounts.upi || 0);
+              udharSum += Number(tx.splitAmounts.udhar || 0);
+            } else if (tx.paymentMethod === 'upi') {
+              upiSum += amt;
+            } else if (tx.paymentMethod === 'udhar') {
+              udharSum += amt;
+            } else {
+              cashSum += amt;
+            }
+          }
+          if (Array.isArray(tx.items)) {
+            for (const it of tx.items) {
+              if (!it?.id || it?.isCustom || String(it.id).startsWith('custom_')) continue;
+              freqMap.set(it.id, (freqMap.get(it.id) || 0) + 1);
+            }
+          }
+        }
+
+        const nextSummary = {
+          date: todayKey,
+          bills,
+          total: Number(totalSum.toFixed(2)),
+          cash: Number(cashSum.toFixed(2)),
+          upi: Number(upiSum.toFixed(2)),
+          udhar: Number(udharSum.toFixed(2))
+        };
+        const ranked = Array.from(freqMap.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 15)
+          .map(([id, count]) => ({ id, count }));
+
+        if (isMounted) {
+          setTodaySummary(nextSummary);
+          setTopSellerCounts(ranked);
+          setShopJson('pos_today_summary', nextSummary, activeSid);
+          setShopJson('pos_top_seller_ids', ranked, activeSid);
+        }
+      } catch (err) {
+        console.warn('POS summary background refresh skipped:', err);
+      }
+    }, 350);
+
+    return () => {
+      isMounted = false;
+      clearTimeout(timer);
+    };
+  }, [shopData?.shopId]);
+
   // Outside click dismiss listener for customer suggestion dropdowns
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -569,6 +717,8 @@ export default function POS() {
     setCustomerName(cust.name || '');
     setCustomerPhone(cleanPhone(cust.phone || ''));
     setShowCustomerSuggestions(false);
+    setRedeemPoints(false);
+    setAllowCreditLimitOverride(false);
   };
 
   const handleClearCustomer = () => {
@@ -576,12 +726,31 @@ export default function POS() {
     setCustomerName('');
     setCustomerPhone('');
     setShowCustomerSuggestions(false);
+    setRedeemPoints(false);
+    setAllowCreditLimitOverride(false);
   };
+
+  // O(1) lookup maps so barcode scanning & pricing stay instant even with 10,000+ products
+  const { productsByIdMap, productsByCodeMap } = useMemo(() => {
+    const idMap = new Map<string, Product>();
+    const codeMap = new Map<string, Product>();
+    for (const p of products) {
+      if (p.id) idMap.set(p.id, p);
+      const bc = p.barcode ? String(p.barcode).trim().toLowerCase() : '';
+      const sc = (p as any).shortCode ? String((p as any).shortCode).trim().toLowerCase() : '';
+      const sku = p.sku ? String(p.sku).trim().toLowerCase() : '';
+      if (bc && !codeMap.has(bc)) codeMap.set(bc, p);
+      if (sc && !codeMap.has(sc)) codeMap.set(sc, p);
+      if (sku && !codeMap.has(sku)) codeMap.set(sku, p);
+    }
+    return { productsByIdMap: idMap, productsByCodeMap: codeMap };
+  }, [products]);
 
   // Stock Warning Beep and Notification Alert
   const playWarningBeep = useCallback(() => {
     try {
-      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const ctx = getSharedAudioCtx();
+      if (!ctx) return;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sawtooth';
@@ -610,7 +779,7 @@ export default function POS() {
   }, [stockWarning]);
 
   const resolveEffectivePricing = useCallback((item: Product | CartItem, qty: number, mode: 'retail' | 'wholesale' = pricingMode) => {
-    const orig = products.find(p => p.id === item.id);
+    const orig = productsByIdMap.get(item.id);
     const bulkMin = Number(orig?.bulkMinQty ?? item.bulkMinQty ?? 0);
     const bulkRate = Number(orig?.bulkPrice ?? item.bulkPrice ?? 0);
     const wholesaleRate = Number(orig?.wholesalePrice ?? (item as Product).wholesalePrice ?? 0);
@@ -713,26 +882,24 @@ export default function POS() {
     const scannerBeepEnabled = (shopData as any)?.settings?.scannerBeep !== false;
     if (scannerBeepEnabled) {
       try {
-        const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(1750, ctx.currentTime);
-        gain.gain.setValueAtTime(0.12, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.08);
+        const ctx = getSharedAudioCtx();
+        if (ctx) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(1750, ctx.currentTime);
+          gain.gain.setValueAtTime(0.12, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.08);
+        }
       } catch (e) {}
     }
 
-    // Check exact match on shortCode, barcode, or sku
-    const product = products.find(p => 
-      (p.barcode && p.barcode.trim().toLowerCase() === lower) ||
-      ((p as any).shortCode && String((p as any).shortCode).trim().toLowerCase() === lower) ||
-      (p.sku && p.sku.trim().toLowerCase() === lower)
-    );
+    // O(1) exact match on shortCode, barcode, or sku
+    const product = productsByCodeMap.get(lower);
 
     if (product) {
       const isLoose = Boolean((product as any).isLoose);
@@ -754,12 +921,59 @@ export default function POS() {
       }
       return true;
     } else {
-      // Open Quick Add Modal and close camera so staff can immediately enter details
+      // Product not found in local POS database -> open Quick Add modal & auto-lookup Open Food Facts
+      quickAddBarcodeRef.current = code;
       setQuickAddBarcode(code);
       setQuickAddName('');
       setQuickAddPrice('');
+      setQuickAddPurchasePrice('');
+      setQuickAddMrp('');
+      setQuickAddStock('1');
+      setQuickAddBrand('');
+      setQuickAddCategory('Other');
+      setQuickAddSubcategory('');
+      setQuickAddUnit('pcs');
+      setQuickAddWeight('');
+      setQuickAddPackaging('');
+      setQuickAddImageUrl('');
+      setQuickAddSource('manual');
+      setQuickAddLookupStatus('loading');
+      setQuickAddLookupMessage('Searching Open Food Facts & Indian product database...');
       setShowPhysicalScannerReady(false);
       setShowScanner(false);
+
+      lookupProductByBarcode(code, {
+        localProducts: products,
+        shopId: shopData?.shopId,
+        skipLocalShopCheck: true
+      }).then((res) => {
+        if (quickAddBarcodeRef.current !== code) return;
+        if (res.status === 'found_external' && res.product) {
+          const c = res.product;
+          setQuickAddName(c.name || '');
+          setQuickAddBrand(c.brand || '');
+          setQuickAddCategory(c.category || 'Other');
+          setQuickAddSubcategory(c.subcategory || '');
+          setQuickAddUnit(c.unit || 'pcs');
+          setQuickAddWeight(c.weight || '');
+          setQuickAddPackaging(c.packaging || '');
+          setQuickAddImageUrl(c.imageUrl || '');
+          if (c.mrp && c.mrp > 0) setQuickAddMrp(String(c.mrp));
+          setQuickAddSource(c.source || 'openfoodfacts');
+          setQuickAddLookupStatus('found');
+          setQuickAddLookupMessage(res.message);
+        } else if (res.status === 'offline') {
+          setQuickAddLookupStatus('offline');
+          setQuickAddLookupMessage(res.message);
+        } else if (res.status === 'not_found') {
+          setQuickAddLookupStatus('not_found');
+          setQuickAddLookupMessage(res.message);
+        } else {
+          setQuickAddLookupStatus('error');
+          setQuickAddLookupMessage(res.message);
+        }
+      });
+
       return false;
     }
   }, [products, quickAddBarcode, addToCart, shopData, cart, triggerStockAlert]);
@@ -821,31 +1035,64 @@ export default function POS() {
 
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!shopData?.shopId || !quickAddName || !quickAddPrice) return;
+    if (!shopData?.shopId || !quickAddName.trim() || !quickAddPrice) return;
+
+    const cleanBarcode = quickAddBarcode.trim();
+    if (cleanBarcode) {
+      const duplicate = products.find(
+        (p) => p.barcode && p.barcode.trim().toLowerCase() === cleanBarcode.toLowerCase()
+      );
+      if (duplicate) {
+        addToCart(duplicate);
+        quickAddBarcodeRef.current = '';
+        setQuickAddBarcode('');
+        return;
+      }
+    }
 
     setIsQuickAdding(true);
     try {
-      const newProduct = {
+      const stockNum = Math.min(100000, Math.max(0, Number(quickAddStock) || 1));
+      const newProduct: Product = {
         id: crypto.randomUUID(),
-        name: quickAddName,
-        barcode: quickAddBarcode,
+        name: quickAddName.trim(),
+        category: quickAddCategory || 'Other',
+        subcategory: quickAddSubcategory.trim(),
+        brand: quickAddBrand.trim(),
+        unit: quickAddUnit || 'pcs',
+        weight: quickAddWeight.trim(),
+        packaging: quickAddPackaging.trim(),
+        source: quickAddSource || 'manual',
+        barcode: cleanBarcode,
+        sku: '',
+        purchasePrice: Number(quickAddPurchasePrice) || 0,
         sellingPrice: Number(quickAddPrice),
-        stock: 1, // Start with 1 stock so it doesn't immediately go negative
-        purchasePrice: 0,
+        mrp: Number(quickAddMrp) || Number(quickAddPrice),
         gst: 0,
+        stock: stockNum,
+        minStock: 5,
+        imageUrl: quickAddImageUrl || undefined,
         createdAt: new Date().toISOString()
       };
 
       await api.products.create(newProduct);
-      
+
+      // Update local POS catalog immediately so subsequent scans find it locally
+      setProducts((prev) => {
+        const next = [newProduct, ...prev];
+        cacheProductsOffline(next, shopData.shopId).catch(() => {});
+        return next;
+      });
+
       // Immediately add to cart
-      addToCart(newProduct as unknown as Product);
-      
+      addToCart(newProduct);
+
       // Close modal
+      quickAddBarcodeRef.current = '';
       setQuickAddBarcode('');
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error quick adding product:', error);
-      alert('Failed to add product');
+      alert(error?.message || 'Failed to add product');
     } finally {
       setIsQuickAdding(false);
     }
@@ -1307,6 +1554,15 @@ export default function POS() {
     ? cart.reduce((sum, item) => sum + ((Math.round((item.sellingPrice || 0) * item.qty * 100) / 100) * ((item.gst || 0) / 100)), 0)
     : 0;
   
+  const topSellingProducts = useMemo(() => {
+    const resolved: Product[] = [];
+    for (const entry of topSellerCounts) {
+      const p = productsByIdMap.get(entry.id);
+      if (p) resolved.push(p);
+    }
+    return resolved.slice(0, 12);
+  }, [topSellerCounts, productsByIdMap]);
+
   let discountAmount = 0;
   const numDiscount = Number(discountValue) || 0;
   if (discountType === 'flat') {
@@ -1314,8 +1570,37 @@ export default function POS() {
   } else {
     discountAmount = (subtotal * numDiscount) / 100;
   }
-  
-  const total = Math.max(0, subtotal + tax - discountAmount);
+
+  const matchedCustomerForCredit = useMemo(() => {
+    if (selectedCustomer) return selectedCustomer;
+    const clean = cleanPhone(customerPhone);
+    if (clean.length === 10) {
+      return customers.find(c => cleanPhone(c.phone || '') === clean) || null;
+    }
+    return null;
+  }, [selectedCustomer, customerPhone, customers]);
+
+  const availableLoyaltyPoints = Math.max(0, Math.floor(Number(matchedCustomerForCredit?.loyaltyPoints || 0)));
+  const preLoyaltyTotal = Math.max(0, subtotal + tax - discountAmount);
+  const loyaltyPointsToRedeem =
+    redeemPoints && matchedCustomerForCredit && availableLoyaltyPoints > 0
+      ? Math.min(availableLoyaltyPoints, Math.floor(preLoyaltyTotal))
+      : 0;
+  const loyaltyDiscount = loyaltyPointsToRedeem;
+
+  const preRoundTotal = Math.max(0, preLoyaltyTotal - loyaltyDiscount);
+  const roundOffAmount = roundOffEnabled
+    ? Number((preRoundTotal - Math.floor(preRoundTotal)).toFixed(2))
+    : 0;
+  const effectiveDiscountTotal = Number((discountAmount + loyaltyDiscount + roundOffAmount).toFixed(2));
+  const total = Math.max(0, Number((preRoundTotal - roundOffAmount).toFixed(2)));
+
+  const custCreditLimit = Number(matchedCustomerForCredit?.creditLimit || 0);
+  const custCurrentBalance = Number(matchedCustomerForCredit?.balance || 0);
+  const projectedUdharAfterTotal = custCurrentBalance + total;
+  const isTotalUdharOverLimit = Boolean(
+    matchedCustomerForCredit && custCreditLimit > 0 && projectedUdharAfterTotal > custCreditLimit
+  );
 
   // Smart Quick Cash Suggestions (e.g. for bill ₹2589 -> ₹2600, ₹3000, ₹5000)
   const quickCashSuggestions = useMemo(() => {
@@ -1348,6 +1633,26 @@ export default function POS() {
     changeReturnVal?: number
   ) => {
     if (!shopData?.shopId || cart.length === 0 || checkoutLockRef.current) return;
+
+    const plannedUdharDelta =
+      paymentMethod === 'udhar'
+        ? total
+        : paymentMethod === 'split' && splitAmounts?.udhar
+        ? Number(splitAmounts.udhar) || 0
+        : 0;
+    if (
+      plannedUdharDelta > 0 &&
+      matchedCustomerForCredit &&
+      custCreditLimit > 0 &&
+      custCurrentBalance + plannedUdharDelta > custCreditLimit &&
+      !allowCreditLimitOverride
+    ) {
+      triggerStockAlert(
+        `🚫 Udhar Blocked: ${matchedCustomerForCredit.name}'s credit limit is ₹${custCreditLimit}. Due ₹${custCurrentBalance.toFixed(0)} + ₹${plannedUdharDelta.toFixed(0)} exceeds limit! Enable override in payment/cart to proceed.`
+      );
+      return;
+    }
+
     checkoutLockRef.current = true;
     setCheckoutLoading(true);
 
@@ -1412,18 +1717,20 @@ export default function POS() {
       }
 
       // Optimistically update local customers list & Udhar balance immediately
+      const earnedPtsThisBill = Math.floor(total / 100);
       if (newCustomerPayload || finalCustomerId) {
         setCustomers((prev) => {
           let next = prev;
           if (newCustomerPayload) {
-            next = [...prev, { ...newCustomerPayload, balance: udharDelta } as Customer];
+            next = [...prev, { ...newCustomerPayload, balance: udharDelta, loyaltyPoints: earnedPtsThisBill } as Customer];
           } else if (finalCustomerId) {
             next = prev.map((c) =>
               c.id === finalCustomerId
                 ? {
                     ...c,
                     balance: Number(c.balance || 0) + udharDelta,
-                    visits: Number(c.visits || 0) + 1
+                    visits: Number(c.visits || 0) + 1,
+                    loyaltyPoints: Math.max(0, Number(c.loyaltyPoints || 0) - loyaltyPointsToRedeem + earnedPtsThisBill)
                   }
                 : c
             );
@@ -1432,6 +1739,49 @@ export default function POS() {
           return next;
         });
       }
+
+      // Optimistically update Live Today Counter Summary & Top Sellers
+      setTodaySummary((prev) => {
+        const todayKey = new Date().toDateString();
+        const base = prev.date === todayKey ? prev : { date: todayKey, bills: 0, total: 0, cash: 0, upi: 0, udhar: 0 };
+        let addCash = 0;
+        let addUpi = 0;
+        let addUdhar = 0;
+        if (paymentMethod === 'split' && splitAmounts) {
+          addCash = Number(splitAmounts.cash || 0);
+          addUpi = Number(splitAmounts.upi || 0);
+          addUdhar = Number(splitAmounts.udhar || 0);
+        } else if (paymentMethod === 'upi') {
+          addUpi = total;
+        } else if (paymentMethod === 'udhar') {
+          addUdhar = total;
+        } else {
+          addCash = total;
+        }
+        const nextSum = {
+          date: todayKey,
+          bills: base.bills + 1,
+          total: Number((base.total + total).toFixed(2)),
+          cash: Number((base.cash + addCash).toFixed(2)),
+          upi: Number((base.upi + addUpi).toFixed(2)),
+          udhar: Number((base.udhar + addUdhar).toFixed(2))
+        };
+        setShopJson('pos_today_summary', nextSum, shopData.shopId);
+        return nextSum;
+      });
+      setTopSellerCounts((prev) => {
+        const map = new Map(prev.map((x) => [x.id, x.count]));
+        for (const it of slimItems) {
+          if (!it?.id || it?.isCustom || String(it.id).startsWith('custom_')) continue;
+          map.set(it.id, (map.get(it.id) || 0) + 1);
+        }
+        const next = Array.from(map.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 15)
+          .map(([id, count]) => ({ id, count }));
+        setShopJson('pos_top_seller_ids', next, shopData.shopId);
+        return next;
+      });
 
       // Optimistically decrement local product stock so POS inventory reflects the sale immediately
       const qtyDecMap = new Map<string, number>();
@@ -1454,9 +1804,11 @@ export default function POS() {
         const fullReceiptObj = {
           id: txId,
           subtotal,
-          discountAmount,
+          discountAmount: effectiveDiscountTotal,
           totalAmount: total,
           taxAmount: tax,
+          loyaltyPointsRedeemed: loyaltyPointsToRedeem,
+          roundOffAmount,
           items: slimItems,
           paymentMethod,
           splitAmounts,
@@ -1478,7 +1830,7 @@ export default function POS() {
       const billDataToSave = {
         id: txId,
         subtotal,
-        discountAmount,
+        discountAmount: effectiveDiscountTotal,
         total,
         taxAmount: tax,
         paymentMethod: paymentMethod,
@@ -1519,7 +1871,7 @@ export default function POS() {
       // Auto-send WhatsApp bill silently after configured delay if customer phone is provided (10 digits).
       const billDelay = Math.max(0, Number((shopData as any)?.settings?.billDelaySeconds ?? 5));
       if (canAccess('whatsapp_bills') && phoneToSend.length === 10) {
-        const billMsg = buildWhatsAppBillText(txId, total, phoneToSend, cartSnapshot, discountAmount, paymentMethod, nameToSend);
+        const billMsg = buildWhatsAppBillText(txId, total, phoneToSend, cartSnapshot, effectiveDiscountTotal, paymentMethod, nameToSend);
         if (billDelay === 0) {
           dispatchWhatsAppBill(phoneToSend, billMsg, txId);
         } else {
@@ -1541,15 +1893,20 @@ export default function POS() {
       setCustomerAadhar('');
       setCustomerPhoto('');
       setDiscountValue('');
+      setRoundOffEnabled(false);
+      setRedeemPoints(false);
+      setAllowCreditLimitOverride(false);
       setShowMobileCart(false);
 
       // Persist transaction (and any new customer) to backend in the background with automatic offline queue fallback
       api.transactions.create({
         id: txId,
         subtotal: subtotal,
-        discountAmount: discountAmount,
+        discountAmount: effectiveDiscountTotal,
         totalAmount: total,
         taxAmount: tax,
+        loyaltyPointsRedeemed: loyaltyPointsToRedeem,
+        roundOffAmount,
         items: slimItems,
         paymentMethod: paymentMethod,
         splitAmounts: splitAmounts,
@@ -1572,41 +1929,174 @@ export default function POS() {
     }
   };
 
-  const filteredProducts = products.filter(p => {
-    const term = searchTerm.trim().toLowerCase();
-    
-    // If not searching, respect active tab filter (All / Barcoded / Loose)
-    if (!term) {
-      if (activeTab === 'barcoded') return !(p as any).isLoose && !!p.barcode && p.barcode.trim() !== '';
-      if (activeTab === 'loose') return (p as any).isLoose || !p.barcode || p.barcode.trim() === '' || !!(p as any).shortCode;
-      return true;
+  const saveHeldBills = useCallback((next: typeof heldBills) => {
+    setHeldBills(next);
+    setShopJson('pos_held_bills', next, shopData?.shopId);
+  }, [shopData?.shopId]);
+
+  const handleHoldCurrentBill = useCallback(() => {
+    if (cart.length === 0) {
+      if (heldBills.length > 0) setShowHeldBillsModal(true);
+      return;
     }
+    const newHeld = {
+      id: `hold_${Date.now().toString(36)}`,
+      label: customerName.trim() || selectedCustomer?.name || `Counter Bill #${heldBills.length + 1}`,
+      createdAt: new Date().toISOString(),
+      cart: [...cart],
+      customerName,
+      customerPhone,
+      selectedCustomer,
+      discountType,
+      discountValue,
+      pricingMode,
+      total
+    };
+    const next = [newHeld, ...heldBills].slice(0, 15);
+    saveHeldBills(next);
+    setCart([]);
+    setCustomerName('');
+    setCustomerPhone('');
+    setSelectedCustomer(null);
+    setDiscountValue('');
+    setCartCashReceived('');
+    setFloatingNotification(`⏸️ Bill parked (${newHeld.label}) — ready for next customer`);
+    setTimeout(() => setFloatingNotification(''), 3000);
+  }, [cart, heldBills, customerName, selectedCustomer, customerPhone, discountType, discountValue, pricingMode, total, saveHeldBills]);
 
-    // Comprehensive search across Brand, Name, Barcode, SKU, ShortCode, Category
-    const words = term.split(/\s+/).filter(Boolean);
-    const pName = (p.name || '').toLowerCase();
-    const pBrand = (p.brand || '').toLowerCase();
-    const pCategory = (p.category || '').toLowerCase();
-    const pBarcode = (p.barcode || '').toLowerCase();
-    const pSku = (p.sku || '').toLowerCase();
-    const pShortCode = ((p as any).shortCode ? String((p as any).shortCode) : '').toLowerCase();
+  const handleResumeHeldBill = useCallback((held: (typeof heldBills)[number]) => {
+    // If current cart already has items, auto-park it so zero work is lost
+    let remaining = heldBills.filter((b) => b.id !== held.id);
+    if (cart.length > 0) {
+      remaining = [
+        {
+          id: `hold_${Date.now().toString(36)}`,
+          label: customerName.trim() || selectedCustomer?.name || `Counter Bill #${remaining.length + 1}`,
+          createdAt: new Date().toISOString(),
+          cart: [...cart],
+          customerName,
+          customerPhone,
+          selectedCustomer,
+          discountType,
+          discountValue,
+          pricingMode,
+          total
+        },
+        ...remaining
+      ].slice(0, 15);
+    }
+    saveHeldBills(remaining);
+    setCart(held.cart || []);
+    setCustomerName(held.customerName || '');
+    setCustomerPhone(held.customerPhone || '');
+    setSelectedCustomer(held.selectedCustomer || null);
+    setDiscountType(held.discountType || 'flat');
+    setDiscountValue(held.discountValue || '');
+    setPricingMode(held.pricingMode || 'retail');
+    setShowHeldBillsModal(false);
+    playAddSound();
+  }, [heldBills, cart, customerName, selectedCustomer, customerPhone, discountType, discountValue, pricingMode, total, saveHeldBills, playAddSound]);
 
-    // 1. Exact match on shortCode or barcode
-    if (pShortCode === term || pBarcode === term) return true;
+  // Global POS Fast-Pay & Counter Keyboard Shortcuts (F2 Hold, F4 Cash, F8 UPI, F9 Udhar, Ctrl+K Search)
+  useEffect(() => {
+    const onPosKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
 
-    // 2. Brand match: If searching by brand (e.g. "Parle", "Amul", "Tata", "Santoor"), all items of that brand match!
-    if (pBrand && (pBrand === term || pBrand.includes(term))) return true;
+      const modalOpen = Boolean(
+        quickAddBarcode ||
+        showPaymentModal ||
+        showCustomAmountModal ||
+        showWeightModal ||
+        showHeldBillsModal ||
+        showDbSearchModal ||
+        showReturnModal ||
+        showShiftCloseModal ||
+        showParchiModal ||
+        showScanner ||
+        checkoutResult
+      );
+      if (modalOpen) return;
 
-    // 3. Combined multi-word match (e.g. "Parle G", "Tata Salt", "Amul Butter")
-    const combined = `${pName} ${pBrand} ${pCategory} ${pBarcode} ${pSku} ${pShortCode}`;
-    return words.every(w => combined.includes(w));
-  });
+      if (e.key === 'F2') {
+        e.preventDefault();
+        handleHoldCurrentBill();
+      } else if (e.key === 'F4' && cart.length > 0 && !checkoutLoading) {
+        e.preventDefault();
+        const tendered = parseFloat(cartCashReceived) || total;
+        const chg = Math.max(0, tendered - total);
+        handleCheckout('cash', undefined, tendered, chg);
+      } else if (e.key === 'F8' && cart.length > 0 && !checkoutLoading) {
+        e.preventDefault();
+        handleCheckout('upi');
+      } else if (e.key === 'F9' && cart.length > 0 && !checkoutLoading) {
+        e.preventDefault();
+        if (selectedCustomer || cleanPhone(customerPhone).length === 10) {
+          handleCheckout('udhar');
+        } else {
+          setSplitAmounts({ cash: 0, upi: 0, udhar: total });
+          setShowPaymentModal(true);
+        }
+      }
+    };
+    window.addEventListener('keydown', onPosKeyDown);
+    return () => window.removeEventListener('keydown', onPosKeyDown);
+  }, [
+    quickAddBarcode, showPaymentModal, showCustomAmountModal, showWeightModal,
+    showHeldBillsModal, showDbSearchModal, showReturnModal, showShiftCloseModal,
+    showParchiModal, showScanner, checkoutResult, cart.length, checkoutLoading,
+    cartCashReceived, total, selectedCustomer, customerPhone, handleHoldCurrentBill, handleCheckout
+  ]);
+
+  useEffect(() => {
+    setVisibleProductLimit(60);
+  }, [searchTerm, activeTab]);
+
+  const filteredProducts = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    const words = term ? term.split(/\s+/).filter(Boolean) : [];
+
+    return products.filter(p => {
+      if (!term) {
+        if (activeTab === 'barcoded') return !(p as any).isLoose && !!p.barcode && p.barcode.trim() !== '';
+        if (activeTab === 'loose') return (p as any).isLoose || !p.barcode || p.barcode.trim() === '' || !!(p as any).shortCode;
+        return true;
+      }
+
+      const pName = (p.name || '').toLowerCase();
+      const pBrand = (p.brand || '').toLowerCase();
+      const pCategory = (p.category || '').toLowerCase();
+      const pSubcategory = (p.subcategory || '').toLowerCase();
+      const pBarcode = (p.barcode || '').toLowerCase();
+      const pSku = (p.sku || '').toLowerCase();
+      const pShortCode = ((p as any).shortCode ? String((p as any).shortCode) : '').toLowerCase();
+
+      if (pShortCode === term || pBarcode === term) return true;
+      if (pBrand && (pBrand === term || pBrand.includes(term))) return true;
+
+      const combined = `${pName} ${pBrand} ${pCategory} ${pSubcategory} ${pBarcode} ${pSku} ${pShortCode}`;
+      return words.every(w => combined.includes(w));
+    });
+  }, [products, searchTerm, activeTab]);
+
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleProductLimit),
+    [filteredProducts, visibleProductLimit]
+  );
 
   // Loose Items for quick buttons strip (Sugar, Peanuts, Rice etc.)
-  const looseQuickItems = products.filter(p => 
-    Boolean((p as any).isLoose) || 
-    Boolean((p as any).shortCode) || 
-    (!p.barcode || p.barcode.trim() === '')
+  const looseQuickItems = useMemo(
+    () =>
+      products.filter(p =>
+        Boolean((p as any).isLoose) ||
+        Boolean((p as any).shortCode) ||
+        (!p.barcode || p.barcode.trim() === '')
+      ),
+    [products]
   );
 
 
@@ -1873,52 +2363,104 @@ export default function POS() {
           </div>
         );
       })()}
-      {/* Quick Add Modal */}
+      {/* Quick Add Modal with Automatic Open Food Facts Lookup */}
       {quickAddBarcode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="bg-card/95 backdrop-blur-xl text-card-foreground p-0 rounded-2xl border border-white/10 shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="bg-card/95 backdrop-blur-xl text-card-foreground p-0 rounded-2xl border border-white/10 shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto animate-in zoom-in-95 duration-200">
             {/* Modal Header */}
-            <div className="bg-gradient-to-r from-primary to-purple-600 p-6 text-white relative overflow-hidden">
-              <div className="absolute top-0 right-0 p-4 opacity-20">
-                <ShoppingCart className="h-24 w-24 -mr-8 -mt-8" />
-              </div>
+            <div className="bg-gradient-to-r from-primary to-purple-600 p-5 text-white relative overflow-hidden">
               <div className="flex justify-between items-start relative z-10">
                 <div>
-                  <h2 className="text-2xl font-extrabold tracking-tight">New Product Scanned!</h2>
-                  <p className="text-white/80 text-sm mt-1">Let's add this to your inventory.</p>
+                  <h2 className="text-xl font-extrabold tracking-tight">New Product Scanned!</h2>
+                  <p className="text-white/80 text-xs mt-0.5">
+                    Barcode auto-lookup checked Open Food Facts. Review details and set your price before saving.
+                  </p>
                 </div>
-                <Button variant="ghost" size="icon" className="text-white hover:bg-white/20 rounded-full" onClick={() => setQuickAddBarcode('')}>
+                <Button variant="ghost" size="icon" className="text-white hover:bg-white/20 rounded-full" onClick={() => { quickAddBarcodeRef.current = ''; setQuickAddBarcode(''); }}>
                   <X className="h-5 w-5" />
                 </Button>
               </div>
             </div>
 
             {/* Modal Body */}
-            <div className="p-6 space-y-5">
-              <div className="bg-primary/5 border border-primary/20 rounded-xl p-3 flex items-center justify-between">
+            <div className="p-5 space-y-4">
+              <div className="bg-primary/5 border border-primary/20 rounded-xl p-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-primary">
-                  <Search className="h-4 w-4" />
-                  <span className="text-xs font-semibold uppercase tracking-wider">Scanned Barcode</span>
+                  <Barcode className="h-4 w-4" />
+                  <span className="text-xs font-semibold uppercase tracking-wider">Barcode</span>
                 </div>
-                <span className="font-mono font-bold text-lg">{quickAddBarcode}</span>
+                <span className="font-mono font-bold text-base">{quickAddBarcode}</span>
               </div>
 
-              <form onSubmit={handleQuickAdd} className="space-y-4">
-                <div className="space-y-2">
-                  <label className="text-sm font-semibold text-foreground/80">Product Name</label>
+              {/* Lookup Status Banner */}
+              {quickAddLookupStatus !== 'idle' && (
+                <div className={`p-3 rounded-xl border text-xs flex items-center gap-3 ${
+                  quickAddLookupStatus === 'found'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 text-emerald-900 dark:text-emerald-200'
+                    : quickAddLookupStatus === 'loading'
+                      ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-300 text-indigo-800 dark:text-indigo-200'
+                      : 'bg-muted border-border text-muted-foreground'
+                }`}>
+                  {quickAddLookupStatus === 'loading' ? (
+                    <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  ) : quickAddImageUrl ? (
+                    <img
+                      src={quickAddImageUrl}
+                      alt={quickAddName || 'Product'}
+                      className="h-10 w-10 rounded-lg border bg-white object-contain shrink-0"
+                      onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+                    />
+                  ) : (
+                    <Globe className="h-4 w-4 shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold">{quickAddLookupMessage}</p>
+                    {quickAddLookupStatus === 'found' && (quickAddWeight || quickAddPackaging) && (
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        {[quickAddBrand, quickAddCategory, quickAddWeight, quickAddPackaging].filter(Boolean).join(' • ')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleQuickAdd} className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-foreground/80">Product Name *</label>
                   <Input 
                     required
                     autoFocus
                     value={quickAddName}
                     onChange={e => setQuickAddName(e.target.value)}
-                    placeholder="e.g. Parle-G 10rs" 
-                    className="h-12 text-lg font-medium bg-background border-muted focus:ring-primary/50"
+                    placeholder="e.g. Parle-G 100g" 
+                    className="h-10 text-sm font-semibold bg-background"
                   />
                 </div>
-                <div className="space-y-2">
-                  <label className="text-sm font-semibold text-foreground/80">Selling Price (₹)</label>
-                  <div className="relative">
-                    <IndianRupee className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-foreground/80">Brand</label>
+                    <Input
+                      value={quickAddBrand}
+                      onChange={e => setQuickAddBrand(e.target.value)}
+                      placeholder="e.g. Parle, Amul"
+                      className="h-9 text-xs bg-background"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-foreground/80">Category</label>
+                    <Input
+                      value={quickAddCategory}
+                      onChange={e => setQuickAddCategory(e.target.value)}
+                      placeholder="e.g. Snacks, Dairy"
+                      className="h-9 text-xs bg-background"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-foreground/80">Selling Price (₹) *</label>
                     <Input 
                       required
                       type="number"
@@ -1927,16 +2469,70 @@ export default function POS() {
                       value={quickAddPrice}
                       onChange={e => setQuickAddPrice(e.target.value)}
                       placeholder="0.00" 
-                      className="pl-10 h-12 text-lg font-bold bg-background border-muted focus:ring-primary/50"
+                      className="h-10 text-sm font-bold bg-background border-primary/50"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-foreground/80">Purchase (₹)</label>
+                    <Input 
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={quickAddPurchasePrice}
+                      onChange={e => setQuickAddPurchasePrice(e.target.value)}
+                      placeholder="0.00" 
+                      className="h-10 text-sm bg-background"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-foreground/80">Stock</label>
+                    <Input 
+                      type="number"
+                      min="0"
+                      max="100000"
+                      step="1"
+                      value={quickAddStock}
+                      onChange={e => setQuickAddStock(e.target.value)}
+                      placeholder="1" 
+                      className="h-10 text-sm font-bold bg-background"
                     />
                   </div>
                 </div>
-                <div className="flex justify-end gap-3 pt-4 border-t border-border/50">
-                  <Button type="button" variant="outline" className="h-11 px-6 rounded-xl font-medium" onClick={() => setQuickAddBarcode('')}>Cancel</Button>
-                  <Button type="submit" disabled={isQuickAdding} className="h-11 px-6 rounded-xl font-bold bg-gradient-to-r from-primary to-purple-600 hover:opacity-90 shadow-lg shadow-primary/25 transition-all">
-                    {isQuickAdding ? <Loader2 className="h-5 w-5 mr-2 animate-spin" /> : <Plus className="h-5 w-5 mr-2" />}
-                    Add & Bill
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border/50">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const cand: ExternalProductCandidate = {
+                        barcode: quickAddBarcode,
+                        name: quickAddName,
+                        brand: quickAddBrand,
+                        category: quickAddCategory,
+                        subcategory: quickAddSubcategory,
+                        unit: quickAddUnit,
+                        weight: quickAddWeight,
+                        packaging: quickAddPackaging,
+                        imageUrl: quickAddImageUrl,
+                        mrp: quickAddMrp ? Number(quickAddMrp) : null,
+                        source: (quickAddSource as any) || 'openfoodfacts'
+                      };
+                      quickAddBarcodeRef.current = '';
+                      setQuickAddBarcode('');
+                      navigate('/products/new', { state: { prefillCandidate: cand } });
+                    }}
+                    className="h-9 text-xs font-bold text-indigo-700 border-indigo-300"
+                  >
+                    Open Full Add Product Form
                   </Button>
+                  <div className="flex gap-2 ml-auto">
+                    <Button type="button" variant="outline" size="sm" className="h-9 px-4" onClick={() => { quickAddBarcodeRef.current = ''; setQuickAddBarcode(''); }}>Cancel</Button>
+                    <Button type="submit" disabled={isQuickAdding} size="sm" className="h-9 px-4 font-bold bg-gradient-to-r from-primary to-purple-600 hover:opacity-90">
+                      {isQuickAdding ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Plus className="h-4 w-4 mr-1.5" />}
+                      Add &amp; Bill
+                    </Button>
+                  </div>
                 </div>
               </form>
             </div>
@@ -2116,6 +2712,34 @@ export default function POS() {
               <Calculator className="h-3.5 w-3.5 mr-1 text-emerald-600" />
               Shift Register
             </Button>
+
+            {/* Search Product Database (Open Food Facts + Indian FMCG) */}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowDbSearchModal(true)}
+              className="h-8 text-xs font-semibold rounded-xl px-2.5 whitespace-nowrap border-indigo-300 text-indigo-700 hover:bg-indigo-50 dark:border-indigo-700 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+              title="Search Product Database (Open Food Facts + Indian FMCG)"
+            >
+              <Globe className="h-3.5 w-3.5 mr-1" />
+              Search Product DB
+            </Button>
+
+            {/* Held / Parked Bills Drawer */}
+            <Button
+              variant={heldBills.length > 0 ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setShowHeldBillsModal(true)}
+              className={`h-8 text-xs font-bold rounded-xl px-2.5 whitespace-nowrap ${
+                heldBills.length > 0
+                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+              title="View or resume parked counter bills (F2 to hold active bill)"
+            >
+              <Clock className="h-3.5 w-3.5 mr-1" />
+              Held Bills ({heldBills.length})
+            </Button>
           </div>
 
           <div className="shrink-0 hidden sm:block">
@@ -2137,6 +2761,89 @@ export default function POS() {
             )}
           </div>
         </div>
+
+        {/* Live Today's Counter Summary Strip (Collapsible) */}
+        <div className="bg-gradient-to-r from-slate-900 to-indigo-950 text-white rounded-xl px-3 py-1.5 shadow-xs shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showLiveCounter;
+                setShowLiveCounter(next);
+                setShopJson('pos_show_live_counter', next, shopData?.shopId);
+              }}
+              className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-indigo-200 hover:text-white cursor-pointer"
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Today Counter</span>
+              {showLiveCounter ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+            </button>
+            {showLiveCounter ? (
+              <div className="flex items-center gap-2 sm:gap-3 text-[11px] font-bold overflow-x-auto scrollbar-hide">
+                <span className="px-2 py-0.5 rounded-md bg-white/10 whitespace-nowrap">
+                  Bills: <strong className="text-white">{todaySummary.bills}</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 whitespace-nowrap">
+                  Cash: ₹{todaySummary.cash.toFixed(0)}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-200 whitespace-nowrap">
+                  UPI: ₹{todaySummary.upi.toFixed(0)}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-200 whitespace-nowrap">
+                  Udhar: ₹{todaySummary.udhar.toFixed(0)}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-white/15 text-white whitespace-nowrap hidden sm:inline-block">
+                  Total: ₹{todaySummary.total.toFixed(0)}
+                </span>
+              </div>
+            ) : (
+              <span className="text-[11px] font-bold text-emerald-300">
+                {todaySummary.bills} bills • ₹{todaySummary.total.toFixed(0)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Top-Selling / Best-Seller 1-Click Bar */}
+        {topSellingProducts.length > 0 && (
+          <div className="bg-orange-500/10 dark:bg-orange-950/30 border border-orange-300/40 dark:border-orange-800/40 rounded-xl px-2.5 py-2 shadow-2xs shrink-0">
+            <div className="flex items-center justify-between mb-1">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-orange-950 dark:text-orange-200">
+                <Flame className="h-3.5 w-3.5 text-orange-500" />
+                <span>Best Sellers (1-Click Add):</span>
+              </div>
+              <span className="text-[10px] font-semibold text-orange-700 dark:text-orange-300">
+                Top {topSellingProducts.length}
+              </span>
+            </div>
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-hide flex-nowrap touch-pan-x">
+              {topSellingProducts.map(item => {
+                const isOutOfStock = !Boolean((item as any).isLoose) && Number(item.stock ?? 0) <= 0;
+                return (
+                  <button
+                    key={`top-${item.id}`}
+                    type="button"
+                    onClick={() => {
+                      if (isOutOfStock) {
+                        triggerStockAlert(`⚠️ "${item.name}" is out of stock! (Available: 0)`);
+                        return;
+                      }
+                      addToCart(item);
+                    }}
+                    className={`shrink-0 flex items-center gap-1.5 border rounded-lg px-2.5 py-1 shadow-2xs transition-all active:scale-95 text-left ${
+                      isOutOfStock
+                        ? 'opacity-50 border-rose-300 bg-rose-50 dark:bg-rose-950/20 cursor-not-allowed'
+                        : 'bg-background hover:bg-orange-100/70 dark:hover:bg-orange-900/40 border-orange-200/80 dark:border-orange-800/80 cursor-pointer'
+                    }`}
+                  >
+                    <span className="text-xs font-semibold text-foreground truncate max-w-[115px]">{item.name}</span>
+                    <span className="text-xs font-black text-primary shrink-0">₹{item.sellingPrice}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Compact Quick Loose Items Strip */}
         {looseQuickItems.length > 0 && (
@@ -2191,7 +2898,7 @@ export default function POS() {
             <div className="col-span-full flex justify-center py-12">
               <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
             </div>
-          ) : filteredProducts.map(product => {
+          ) : visibleProducts.map(product => {
             const isLoose = Boolean((product as any).isLoose);
             const shortCode = (product as any).shortCode;
             const availableStock = Number(product.stock ?? 0);
@@ -2256,7 +2963,7 @@ export default function POS() {
                 {/* Image if available */}
                 {product.imageUrl ? (
                   <div className="h-20 w-full mb-2 bg-white rounded-lg flex items-center justify-center overflow-hidden border border-border/40">
-                    <img src={product.imageUrl} alt={product.name} className="h-full w-full object-contain p-1 group-hover:scale-105 transition-transform" />
+                    <img src={product.imageUrl} alt={product.name} loading="lazy" decoding="async" className="h-full w-full object-contain p-1 group-hover:scale-105 transition-transform" />
                   </div>
                 ) : null}
 
@@ -2294,6 +3001,22 @@ export default function POS() {
               </div>
             );
           })}
+          {filteredProducts.length > visibleProducts.length && (
+            <div className="col-span-full flex flex-col items-center justify-center py-4 gap-2">
+              <p className="text-xs text-muted-foreground">
+                Showing {visibleProducts.length} of {filteredProducts.length} products
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setVisibleProductLimit(prev => prev + 60)}
+                className="rounded-xl font-bold text-xs px-5"
+              >
+                Show More Products (+60)
+              </Button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -2428,6 +3151,17 @@ export default function POS() {
             >
               <Plus className="h-3.5 w-3.5" /> Custom ₹
             </Button>
+            {cart.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleHoldCurrentBill}
+                className="text-xs h-8 px-2 border-indigo-400 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:border-indigo-700 dark:text-indigo-300 dark:bg-indigo-950/40 font-bold"
+                title="Park / Hold bill for later (F2)"
+              >
+                <Clock className="h-3.5 w-3.5 mr-1" /> Hold
+              </Button>
+            )}
             {lastBill && (
               <Button 
                 variant="outline" 
@@ -2464,6 +3198,17 @@ export default function POS() {
             >
               <Plus className="h-3.5 w-3.5" /> Custom ₹
             </Button>
+            {cart.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleHoldCurrentBill}
+                className="text-xs h-8 px-2 border-indigo-400 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:border-indigo-700 dark:text-indigo-300 dark:bg-indigo-950/40 font-bold"
+                title="Hold / Park bill for next customer (F2)"
+              >
+                <Clock className="h-3.5 w-3.5 mr-1" /> Hold (F2)
+              </Button>
+            )}
             {lastBill && (
               <Button 
                 variant="outline" 
@@ -2513,6 +3258,16 @@ export default function POS() {
               >
                 <Plus className="h-3.5 w-3.5" /> Add Custom Amount (₹)
               </Button>
+              {heldBills.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowHeldBillsModal(true)}
+                  className="mt-1 text-xs font-bold border-indigo-400 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:border-indigo-700 dark:text-indigo-300 dark:bg-indigo-950/40 flex items-center gap-1.5 shadow-xs"
+                >
+                  <Clock className="h-3.5 w-3.5" /> Resume Held Bill ({heldBills.length})
+                </Button>
+              )}
               {lastBill && (
                 <Button 
                   variant="outline" 
@@ -2731,35 +3486,85 @@ export default function POS() {
         <div className="px-3.5 py-2.5 border-t border-border bg-card md:bg-muted/10 md:rounded-b-xl space-y-2 shrink-0 pb-safe shadow-[0_-4px_10px_rgba(0,0,0,0.05)] md:shadow-none">
           {/* Customer Details Box: Name + Phone with Instant Auto-suggest */}
           {selectedCustomer ? (
-            <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="font-bold text-xs text-emerald-950 dark:text-emerald-100 leading-tight flex items-center gap-1 truncate">
-                  <UserCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                  {selectedCustomer.name}
-                </p>
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono pl-4">
-                  +91 {cleanPhone(selectedCustomer.phone)}
-                </p>
+            <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-bold text-xs text-emerald-950 dark:text-emerald-100 leading-tight flex items-center gap-1 truncate">
+                    <UserCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    {selectedCustomer.name}
+                  </p>
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono pl-4">
+                    +91 {cleanPhone(selectedCustomer.phone)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {Number(selectedCustomer.balance || 0) > 0 ? (
+                    <span className="text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-950/70 px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800">
+                      Due: ₹{Number(selectedCustomer.balance).toFixed(0)}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/50 px-1.5 py-0.5 rounded">
+                      ₹0
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleClearCustomer}
+                    className="text-[11px] font-semibold text-rose-500 hover:text-rose-600 hover:underline flex items-center"
+                    title="Change or remove customer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {Number(selectedCustomer.balance || 0) > 0 ? (
-                  <span className="text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-950/70 px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800">
-                    Due: ₹{Number(selectedCustomer.balance).toFixed(0)}
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/50 px-1.5 py-0.5 rounded">
-                    ₹0
-                  </span>
+
+              {/* Loyalty Points Redemption Toggle + Credit Limit Indicator */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-emerald-200/70 dark:border-emerald-800/70">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                  <Gift className="h-3 w-3" /> {availableLoyaltyPoints} Loyalty Pts
+                </span>
+                {availableLoyaltyPoints > 0 && preLoyaltyTotal > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setRedeemPoints(prev => !prev)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black border transition-colors cursor-pointer ${
+                      redeemPoints
+                        ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                        : 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700 hover:bg-indigo-50'
+                    }`}
+                  >
+                    {redeemPoints
+                      ? `✓ Redeemed -₹${loyaltyDiscount}`
+                      : `Redeem (-₹${Math.min(availableLoyaltyPoints, Math.floor(preLoyaltyTotal))})`}
+                  </button>
                 )}
-                <button
-                  type="button"
-                  onClick={handleClearCustomer}
-                  className="text-[11px] font-semibold text-rose-500 hover:text-rose-600 hover:underline flex items-center"
-                  title="Change or remove customer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
               </div>
+
+              {custCreditLimit > 0 && (
+                <div className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center justify-between gap-1 border ${
+                  isTotalUdharOverLimit
+                    ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800'
+                    : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                }`}>
+                  <span className="flex items-center gap-1 truncate">
+                    <ShieldAlert className="h-3 w-3 shrink-0" />
+                    Limit: ₹{custCreditLimit} {isTotalUdharOverLimit ? `(Over by ₹${(projectedUdharAfterTotal - custCreditLimit).toFixed(0)})` : ''}
+                  </span>
+                  {isTotalUdharOverLimit && (
+                    <button
+                      type="button"
+                      onClick={() => setAllowCreditLimitOverride(prev => !prev)}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-black border shrink-0 cursor-pointer ${
+                        allowCreditLimitOverride
+                          ? 'bg-rose-700 text-white border-rose-800'
+                          : 'bg-white text-rose-700 border-rose-400'
+                      }`}
+                    >
+                      {allowCreditLimitOverride ? '✓ Override ON' : 'Override'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div ref={customerDropdownRef} className="relative flex flex-col gap-1.5 p-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 shadow-2xs">
@@ -2898,16 +3703,34 @@ export default function POS() {
             <div className="text-right text-xs">
               <span className="text-muted-foreground mr-1">Subtotal:</span>
               <span className="font-bold text-foreground">₹{subtotal.toFixed(2)}</span>
-              {discountAmount > 0 && (
+              {effectiveDiscountTotal > 0 && (
                 <span className="ml-1.5 text-green-600 dark:text-green-400 font-bold">
-                  (-₹{discountAmount.toFixed(0)})
+                  (-₹{effectiveDiscountTotal.toFixed(2)})
                 </span>
               )}
             </div>
           </div>
 
           <div className="flex items-center justify-between text-lg font-black">
-            <span>Total</span>
+            <div className="flex items-center gap-2">
+              <span>Total</span>
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setRoundOffEnabled(prev => !prev)}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-black border transition-colors cursor-pointer ${
+                    roundOffEnabled
+                      ? 'bg-emerald-600 text-white border-emerald-700'
+                      : 'bg-muted/60 text-muted-foreground border-border hover:text-foreground'
+                  }`}
+                  title="1-Tap Round Off to whole rupee"
+                >
+                  {roundOffEnabled
+                    ? `Rounded (-₹${roundOffAmount.toFixed(2)})`
+                    : `Round ₹${Math.floor(preRoundTotal)}`}
+                </button>
+              )}
+            </div>
             <span className="text-primary text-xl">₹{total.toFixed(2)}</span>
           </div>
 
@@ -2943,7 +3766,50 @@ export default function POS() {
             </div>
           )}
 
-          <div>
+          <div className="space-y-1.5">
+            {cart.length > 0 && (
+              <div className="grid grid-cols-3 gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={checkoutLoading}
+                  onClick={() => {
+                    const tendered = parseFloat(cartCashReceived) || total;
+                    const chg = Math.max(0, tendered - total);
+                    handleCheckout('cash', undefined, tendered, chg);
+                  }}
+                  className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl"
+                  title="Instant Cash Checkout (F4)"
+                >
+                  💵 Cash (F4)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={checkoutLoading}
+                  onClick={() => handleCheckout('upi')}
+                  className="h-9 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl"
+                  title="Instant UPI Checkout (F8)"
+                >
+                  📱 UPI (F8)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={checkoutLoading}
+                  onClick={() => {
+                    setSplitAmounts({ cash: 0, upi: 0, udhar: total });
+                    setCashTendered('');
+                    setShowPaymentModal(true);
+                  }}
+                  className="h-9 border-amber-400 text-amber-700 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300 font-bold text-xs rounded-xl"
+                  title="Udhar / Split Payment (F9)"
+                >
+                  📝 Udhar (F9)
+                </Button>
+              </div>
+            )}
             <Button 
               className="w-full h-11 text-base font-bold shadow-md bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl active:scale-98 transition-transform" 
               disabled={cart.length === 0 || checkoutLoading}
@@ -2960,7 +3826,7 @@ export default function POS() {
               )}
               {parseFloat(cartCashReceived) >= total 
                 ? `Pay & Return ₹${(parseFloat(cartCashReceived) - total).toFixed(0)} Change ↵` 
-                : `Pay ₹${total.toFixed(2)}`}
+                : `Pay / Split ₹${total.toFixed(2)}`}
             </Button>
           </div>
         </div>
@@ -3551,6 +4417,23 @@ export default function POS() {
                     ⚠️ 10-digit customer mobile number is required for Udhar credit!
                   </p>
                 )}
+
+                {splitAmounts.udhar > 0 && matchedCustomerForCredit && custCreditLimit > 0 && (custCurrentBalance + splitAmounts.udhar) > custCreditLimit && (
+                  <div className="text-xs font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200 p-2.5 rounded-xl border border-rose-300 dark:border-rose-800 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>🚫 Exceeds Credit Limit (₹{custCreditLimit}): Due ₹{custCurrentBalance.toFixed(0)} + ₹{splitAmounts.udhar.toFixed(0)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAllowCreditLimitOverride(prev => !prev)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-black border shrink-0 cursor-pointer ${
+                          allowCreditLimitOverride ? 'bg-rose-700 text-white border-rose-800' : 'bg-white text-rose-700 border-rose-400'
+                        }`}
+                      >
+                        {allowCreditLimitOverride ? '✓ Override Active' : 'Allow Override'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -3595,6 +4478,13 @@ export default function POS() {
                 disabled={
                   checkoutLoading || 
                   (splitAmounts.udhar > 0 && !customerPhone) || 
+                  (
+                    splitAmounts.udhar > 0 &&
+                    Boolean(matchedCustomerForCredit) &&
+                    custCreditLimit > 0 &&
+                    (custCurrentBalance + splitAmounts.udhar) > custCreditLimit &&
+                    !allowCreditLimitOverride
+                  ) ||
                   (
                     Number((splitAmounts.cash + splitAmounts.upi + splitAmounts.udhar).toFixed(2)) < (total - 0.01) &&
                     (parseFloat(cashTendered) || 0) < (total - 0.01)
@@ -4373,6 +5263,88 @@ export default function POS() {
               </Button>
             </div>
           </form>
+        </div>
+      )}
+
+      <ProductDbSearchModal
+        isOpen={showDbSearchModal}
+        onClose={() => setShowDbSearchModal(false)}
+        localProducts={products}
+        onSelectCandidate={(cand) => {
+          setShowDbSearchModal(false);
+          navigate('/products/new', { state: { prefillCandidate: cand } });
+        }}
+        onSelectExisting={(prod) => {
+          setShowDbSearchModal(false);
+          addToCart(prod);
+        }}
+      />
+
+      {/* Held / Parked Bills Modal */}
+      {showHeldBillsModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-card text-card-foreground border border-border rounded-2xl shadow-2xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-muted/30 shrink-0">
+              <div>
+                <h3 className="text-base font-bold flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-indigo-600" /> Held / Parked Counter Bills ({heldBills.length})
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Resume a paused bill or press F2 during billing to park the active cart.
+                </p>
+              </div>
+              <Button variant="ghost" size="icon" onClick={() => setShowHeldBillsModal(false)} className="rounded-full h-8 w-8">
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {heldBills.length === 0 ? (
+                <div className="py-10 text-center text-muted-foreground text-sm">
+                  No parked bills right now. Press <strong>F2</strong> or click <strong>Hold</strong> while items are in cart.
+                </div>
+              ) : (
+                heldBills.map((hb) => (
+                  <div key={hb.id} className="p-3 rounded-xl border border-border bg-background flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-bold text-sm text-foreground truncate">{hb.label}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {hb.cart.length} {hb.cart.length === 1 ? 'item' : 'items'} •{' '}
+                        <strong className="text-emerald-600">₹{Number(hb.total || 0).toFixed(2)}</strong> •{' '}
+                        {new Date(hb.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => handleResumeHeldBill(hb)}
+                        className="h-8 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white"
+                      >
+                        Resume
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => saveHeldBills(heldBills.filter((b) => b.id !== hb.id))}
+                        className="h-8 w-8 text-rose-500 hover:bg-rose-50"
+                        title="Discard parked bill"
+                      >
+                        <Trash className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-border bg-muted/30 flex justify-end shrink-0">
+              <Button variant="outline" size="sm" onClick={() => setShowHeldBillsModal(false)}>
+                Close
+              </Button>
+            </div>
+          </div>
         </div>
       )}
     </div>

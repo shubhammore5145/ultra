@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -26,12 +26,18 @@ import {
   Tag,
   FolderPlus,
   Package,
-  Layers
+  Layers,
+  Printer,
+  Globe
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import type { Product } from '../types';
 import { CameraScanner } from '../components/CameraScanner';
+import { NonBarcodePrintModal } from '../components/products/NonBarcodePrintModal';
+import { BulkImportModal } from '../components/products/BulkImportModal';
+import { ProductDbSearchModal } from '../components/products/ProductDbSearchModal';
+import { DuplicateMergeModal, findDuplicateBarcodeGroups } from '../components/products/DuplicateMergeModal';
 import { cacheProductsOffline, getCachedProductsOffline } from '../lib/storage';
 import { getShopJson, setShopJson } from '../lib/shopStorage';
 
@@ -134,14 +140,16 @@ export default function Products() {
 
   // Scanner State
   const [showScanner, setShowScanner] = useState(false);
+  const [showNonBarcodePrintModal, setShowNonBarcodePrintModal] = useState(false);
+  const [showBulkImportModal, setShowBulkImportModal] = useState(false);
+  const [showDbSearchModal, setShowDbSearchModal] = useState(false);
+  const [showDuplicateMergeModal, setShowDuplicateMergeModal] = useState(false);
+
+  const duplicateBarcodeGroups = useMemo(() => findDuplicateBarcodeGroups(products), [products]);
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 20;
-
-  // CSV Import State
-  const [importing, setImporting] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   
   const navigate = useNavigate();
 
@@ -269,6 +277,8 @@ export default function Products() {
         const pName = (p.name || '').toLowerCase();
         const pBrand = (p.brand || '').toLowerCase();
         const pCategory = (p.category || '').toLowerCase();
+        const pSubcategory = (p.subcategory || '').toLowerCase();
+        const pPackaging = (p.packaging || '').toLowerCase();
         const pBarcode = (p.barcode || '').toLowerCase();
         const pSku = (p.sku || '').toLowerCase();
         const pShortCode = ((p as any).shortCode ? String((p as any).shortCode) : '').toLowerCase();
@@ -278,7 +288,7 @@ export default function Products() {
         } else if (pBrand && (pBrand === term || pBrand.includes(term))) {
           matchesSearch = true;
         } else {
-          const combined = `${pName} ${pBrand} ${pCategory} ${pBarcode} ${pSku} ${pShortCode}`;
+          const combined = `${pName} ${pBrand} ${pCategory} ${pSubcategory} ${pPackaging} ${pBarcode} ${pSku} ${pShortCode}`;
           matchesSearch = words.every(w => combined.includes(w));
         }
       }
@@ -385,101 +395,6 @@ export default function Products() {
     document.body.removeChild(link);
   };
 
-  // Download Sample Template
-  const handleDownloadTemplate = () => {
-    const headers = ['Name', 'Category', 'Brand', 'Unit', 'PurchasePrice', 'SellingPrice', 'MRP', 'GST', 'Stock', 'MinStock', 'Barcode', 'SKU'];
-    const sample = [
-      'Amul Taaza Milk 500ml,Dairy,Amul,pkt,27,30,30,0,50,10,8901262010053,DAIRY-AMU-001',
-      'Parle-G Biscuit 250g,Snacks,Parle,pkt,22,25,25,0,100,20,8901719101037,SNACK-PAR-002',
-      'Tata Salt 1kg,Grains & Pulses,Tata,kg,24,28,28,0,40,10,8901030000000,GRN-TAT-003'
-    ];
-    const csv = [headers.join(','), ...sample].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.setAttribute('download', 'products_sample_template.csv');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  // CSV Import
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setImporting(true);
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      try {
-        const text = event.target?.result as string;
-        const lines = text.split(/\r?\n/).filter(line => line.trim().length > 0);
-        if (lines.length <= 1) {
-          alert('CSV file is empty or missing data rows.');
-          setImporting(false);
-          return;
-        }
-
-        // Header check
-        const headers = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g, '').toLowerCase());
-        const nameIdx = headers.indexOf('name');
-        const catIdx = headers.indexOf('category');
-        const brandIdx = headers.indexOf('brand');
-        const unitIdx = headers.indexOf('unit');
-        const ppIdx = headers.indexOf('purchaseprice');
-        const spIdx = headers.indexOf('sellingprice');
-        const mrpIdx = headers.indexOf('mrp');
-        const gstIdx = headers.indexOf('gst');
-        const stockIdx = headers.indexOf('stock');
-        const minStockIdx = headers.indexOf('minstock');
-        const barcodeIdx = headers.indexOf('barcode');
-        const skuIdx = headers.indexOf('sku');
-
-        if (nameIdx === -1 || spIdx === -1) {
-          alert('CSV must contain at least "Name" and "SellingPrice" columns.');
-          setImporting(false);
-          return;
-        }
-
-        let addedCount = 0;
-        for (let i = 1; i < lines.length; i++) {
-          const row = lines[i].split(',').map(c => c.trim().replace(/^"|"$/g, ''));
-          const name = row[nameIdx];
-          if (!name) continue;
-
-          const productData = {
-            id: crypto.randomUUID(),
-            name,
-            category: catIdx > -1 ? row[catIdx] : 'General',
-            brand: brandIdx > -1 ? row[brandIdx] : '',
-            unit: unitIdx > -1 ? row[unitIdx] : 'pcs',
-            purchasePrice: ppIdx > -1 ? parseFloat(row[ppIdx]) || 0 : 0,
-            sellingPrice: spIdx > -1 ? parseFloat(row[spIdx]) || 0 : 0,
-            mrp: mrpIdx > -1 ? parseFloat(row[mrpIdx]) || 0 : 0,
-            gst: gstIdx > -1 ? parseFloat(row[gstIdx]) || 0 : 0,
-            stock: stockIdx > -1 ? parseFloat(row[stockIdx]) || 0 : 0,
-            minStock: minStockIdx > -1 ? parseFloat(row[minStockIdx]) || 5 : 5,
-            barcode: barcodeIdx > -1 ? row[barcodeIdx] : '',
-            sku: skuIdx > -1 ? row[skuIdx] : '',
-          };
-
-          await api.products.create(productData);
-          addedCount++;
-        }
-
-        alert(`🎉 Successfully imported ${addedCount} products from CSV!`);
-        await fetchProducts();
-      } catch (err: any) {
-        console.error('CSV Import Error:', err);
-        alert('Failed to import CSV: ' + (err.message || 'Unknown error'));
-      } finally {
-        setImporting(false);
-        if (fileInputRef.current) fileInputRef.current.value = '';
-      }
-    };
-    reader.readAsText(file);
-  };
-
   return (
     <div className="space-y-6">
       {/* Top Header */}
@@ -514,24 +429,34 @@ export default function Products() {
             </div>
           ) : (
             <>
-              {/* CSV Import */}
-              <input 
-                type="file" 
-                ref={fileInputRef} 
-                accept=".csv" 
-                className="hidden" 
-                onChange={handleFileUpload} 
-              />
-              <Button 
-                variant="outline" 
-                size="sm" 
-                disabled={importing}
-                onClick={() => fileInputRef.current?.click()}
-                className="text-purple-600 border-purple-200 hover:bg-purple-50 dark:hover:bg-purple-950/30"
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowDbSearchModal(true)}
+                className="text-indigo-700 border-indigo-300 bg-indigo-50 hover:bg-indigo-100 dark:text-indigo-300 dark:border-indigo-700 dark:bg-indigo-950/40 font-semibold"
+                title="Search Open Food Facts & Indian FMCG Catalog"
               >
-                {importing ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Upload className="mr-1.5 h-4 w-4" />}
-                Import CSV
+                <Globe className="mr-1.5 h-4 w-4" /> Search Product Database
               </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowBulkImportModal(true)}
+                className="text-purple-700 border-purple-300 bg-purple-50 hover:bg-purple-100 dark:text-purple-300 dark:border-purple-700 dark:bg-purple-950/40 font-semibold"
+              >
+                <Upload className="mr-1.5 h-4 w-4" /> Import Products
+              </Button>
+              {duplicateBarcodeGroups.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowDuplicateMergeModal(true)}
+                  className="text-rose-700 border-rose-300 bg-rose-50 hover:bg-rose-100 dark:text-rose-300 dark:border-rose-700 dark:bg-rose-950/40 font-bold"
+                  title="Review and merge duplicate barcodes in one click"
+                >
+                  <Layers className="mr-1.5 h-4 w-4" /> Merge Duplicates ({duplicateBarcodeGroups.length})
+                </Button>
+              )}
               <Button 
                 variant="outline" 
                 size="sm" 
@@ -539,6 +464,15 @@ export default function Products() {
                 className="text-emerald-600 border-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
               >
                 <Download className="mr-1.5 h-4 w-4" /> Export CSV
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowNonBarcodePrintModal(true)}
+                className="text-amber-700 border-amber-300 bg-amber-50 hover:bg-amber-100 dark:text-amber-300 dark:border-amber-700 dark:bg-amber-950/40 font-semibold"
+                title="Select non-barcode products and print name-wise A-Z list"
+              >
+                <Printer className="mr-1.5 h-4 w-4" /> Non-Barcode Print (A–Z)
               </Button>
               <Button 
                 variant="outline" 
@@ -1082,14 +1016,15 @@ export default function Products() {
         </div>
       </div>
 
-      {/* CSV Sample Template helper hint */}
+      {/* Bulk Import & Template helper hint */}
       <div className="flex items-center justify-between text-xs text-muted-foreground bg-card border rounded-lg p-3">
         <span>Need a pre-formatted template for uploading your product catalog in Excel/CSV?</span>
         <button 
-          onClick={handleDownloadTemplate} 
+          type="button"
+          onClick={() => setShowBulkImportModal(true)} 
           className="text-primary font-bold hover:underline flex items-center gap-1"
         >
-          <FileSpreadsheet className="h-3.5 w-3.5" /> Download Sample CSV Template
+          <FileSpreadsheet className="h-3.5 w-3.5" /> Open Bulk Import &amp; Download Template
         </button>
       </div>
 
@@ -1536,6 +1471,41 @@ export default function Products() {
           </div>
         </div>
       )}
+
+      <NonBarcodePrintModal
+        isOpen={showNonBarcodePrintModal}
+        onClose={() => setShowNonBarcodePrintModal(false)}
+        products={products}
+        shopName={shopData?.shopName || shopData?.name || 'Kirana Store'}
+      />
+
+      <BulkImportModal
+        isOpen={showBulkImportModal}
+        onClose={() => setShowBulkImportModal(false)}
+        existingProducts={products}
+        onImportComplete={() => fetchProducts()}
+      />
+
+      <ProductDbSearchModal
+        isOpen={showDbSearchModal}
+        onClose={() => setShowDbSearchModal(false)}
+        localProducts={products}
+        onSelectCandidate={(candidate) => {
+          setShowDbSearchModal(false);
+          navigate('/products/new', { state: { prefillCandidate: candidate } });
+        }}
+        onSelectExisting={(prod) => {
+          setShowDbSearchModal(false);
+          navigate(`/products/${prod.id}`);
+        }}
+      />
+
+      <DuplicateMergeModal
+        isOpen={showDuplicateMergeModal}
+        onClose={() => setShowDuplicateMergeModal(false)}
+        products={products}
+        onMerged={() => fetchProducts()}
+      />
     </div>
   );
 }

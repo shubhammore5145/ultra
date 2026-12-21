@@ -40,6 +40,7 @@ backend/.baileys_auth/
 **/.baileys_auth/
 
 cloudflared.exe
+backups/
 backend/data/*.db-shm
 backend/data/*.db-wal
 backend/data/*.sqlite*

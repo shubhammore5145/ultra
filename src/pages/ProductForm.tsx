@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useLocation, useSearchParams } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
@@ -26,7 +26,8 @@ import {
   Plus,
   FolderPlus,
   Trash2,
-  X
+  X,
+  Globe
 } from 'lucide-react';
 import JsBarcode from 'jsbarcode';
 import { api } from '../lib/api';
@@ -37,10 +38,17 @@ import { compressImage } from '../lib/imageCompressor';
 import { searchFMCGCatalog, findFMCGByBarcode } from '../lib/fmcgCatalog';
 import type { FMCGTemplate } from '../lib/fmcgCatalog';
 import { getShopJson, setShopJson, resolveShopGstEnabled } from '../lib/shopStorage';
+import {
+  lookupProductByBarcode,
+  type ExternalProductCandidate
+} from '../lib/externalProductLookup';
+import { ProductDbSearchModal } from '../components/products/ProductDbSearchModal';
 
 export default function ProductForm() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
   const { shopData } = useAuth();
   const isEditing = !!id;
 
@@ -92,8 +100,12 @@ export default function ProductForm() {
   const [formData, setFormData] = useState({
     name: '',
     category: '',
+    subcategory: '',
     brand: '',
     unit: 'pcs',
+    weight: '',
+    packaging: '',
+    source: 'manual',
     purchasePrice: '',
     sellingPrice: '',
     mrp: '',
@@ -113,6 +125,12 @@ export default function ProductForm() {
     reorderQty: '',
     maxStock: ''
   });
+
+  const [existingShopProducts, setExistingShopProducts] = useState<Product[]>([]);
+  const [lookupStatus, setLookupStatus] = useState<'idle' | 'loading' | 'found_local' | 'found_external' | 'not_found' | 'offline' | 'error'>('idle');
+  const [lookupMessage, setLookupMessage] = useState('');
+  const [duplicateProductMatch, setDuplicateProductMatch] = useState<Product | null>(null);
+  const [showDbSearchModal, setShowDbSearchModal] = useState(false);
 
   const barcodeRef = useRef<SVGSVGElement>(null);
   const [packTotalStr, setPackTotalStr] = useState('');
@@ -138,8 +156,12 @@ export default function ProductForm() {
             setFormData({
               name: data.name || '',
               category: data.category || '',
+              subcategory: data.subcategory || '',
               brand: data.brand || '',
               unit: data.unit || 'pcs',
+              weight: data.weight || '',
+              packaging: data.packaging || '',
+              source: data.source || 'manual',
               purchasePrice: data.purchasePrice?.toString() || '',
               sellingPrice: data.sellingPrice?.toString() || '',
               mrp: data.mrp?.toString() || '',
@@ -176,12 +198,13 @@ export default function ProductForm() {
     }
   }, [isEditing, id, shopData?.shopId]);
 
-  // Load custom categories from existing store products
+  // Load custom categories & local product list for duplicate-barcode guard
   useEffect(() => {
     const loadCategoriesFromInventory = async () => {
       try {
         const prods = await api.products.list();
         if (Array.isArray(prods)) {
+          setExistingShopProducts(prods);
           const fromProducts = new Set<string>();
           prods.forEach((p: Product) => {
             if (p.category && !DEFAULT_CATEGORIES.includes(p.category)) {
@@ -199,7 +222,89 @@ export default function ProductForm() {
       } catch (e) {}
     };
     loadCategoriesFromInventory();
-  }, []);
+  }, [shopData?.shopId]);
+
+  // Apply external candidate without overwriting shop prices or stock
+  const applyExternalCandidate = (cand: ExternalProductCandidate) => {
+    setFormData(prev => ({
+      ...prev,
+      barcode: cand.barcode || prev.barcode,
+      name: cand.name || prev.name,
+      brand: cand.brand || prev.brand,
+      category: cand.category || prev.category,
+      subcategory: cand.subcategory || prev.subcategory,
+      unit: cand.unit || prev.unit,
+      weight: cand.weight || prev.weight,
+      packaging: cand.packaging || prev.packaging,
+      imageUrl: cand.imageUrl || prev.imageUrl,
+      mrp: !prev.mrp && cand.mrp ? String(cand.mrp) : prev.mrp,
+      source: cand.source || 'openfoodfacts'
+    }));
+  };
+
+  const handleBarcodeLookup = async (rawCode?: string) => {
+    const targetCode = (rawCode !== undefined ? rawCode : formData.barcode).trim();
+    if (!targetCode) return;
+
+    setLookupStatus('loading');
+    setLookupMessage('Checking local database & Open Food Facts...');
+    setDuplicateProductMatch(null);
+
+    const res = await lookupProductByBarcode(targetCode, {
+      localProducts: existingShopProducts,
+      shopId: shopData?.shopId,
+      skipLocalShopCheck: false
+    });
+
+    if (res.status === 'found_local' && res.existingProduct) {
+      if (!isEditing || res.existingProduct.id !== id) {
+        setDuplicateProductMatch(res.existingProduct);
+        setLookupStatus('found_local');
+        setLookupMessage(`Product already exists in your store: "${res.existingProduct.name}" (Stock: ${res.existingProduct.stock}, Price: ₹${res.existingProduct.sellingPrice})`);
+        return;
+      }
+    }
+
+    if (res.status === 'found_external' && res.product) {
+      applyExternalCandidate(res.product);
+      setLookupStatus('found_external');
+      setLookupMessage(res.message);
+      return;
+    }
+
+    if (res.status === 'offline') {
+      setLookupStatus('offline');
+      setLookupMessage(res.message);
+      return;
+    }
+
+    if (res.status === 'not_found') {
+      setLookupStatus('not_found');
+      setLookupMessage(res.message);
+      return;
+    }
+
+    setLookupStatus('error');
+    setLookupMessage(res.message);
+  };
+
+  // Prefill from navigation state (from Search Product DB / POS Quick Add) or ?barcode= query param
+  useEffect(() => {
+    if (isEditing) return;
+    const stateCandidate = (location.state as any)?.prefillCandidate as ExternalProductCandidate | undefined;
+    if (stateCandidate) {
+      applyExternalCandidate(stateCandidate);
+      setLookupStatus('found_external');
+      setLookupMessage(`Loaded from ${stateCandidate.source === 'fmcg_catalog' ? 'Indian FMCG Catalog' : 'Open Food Facts'}. Set your prices & stock before saving.`);
+      return;
+    }
+    const queryBarcode = searchParams.get('barcode');
+    if (queryBarcode) {
+      setFormData(prev => ({ ...prev, barcode: queryBarcode }));
+      handleBarcodeLookup(queryBarcode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEditing, location.state, searchParams]);
 
   const handleCreateCategory = (catName?: string) => {
     const targetName = (catName || newCategoryInput).trim();
@@ -530,14 +635,25 @@ export default function ProductForm() {
     setError('');
 
     try {
+      const parsedStock = parseFloat(formData.stock) || 0;
+      if (parsedStock > 100000) {
+        setError('Stock quantity cannot exceed 1,00,000. Please check that a barcode was not scanned into the Current Stock box.');
+        setLoading(false);
+        return;
+      }
+
       const finalBarcode = formData.barcode.trim() || (formData.isLoose && formData.shortCode ? formData.shortCode.trim() : '');
 
       const productData = {
         shopId: shopData.shopId,
         name: formData.name,
         category: formData.category,
+        subcategory: formData.subcategory.trim(),
         brand: formData.brand,
         unit: formData.unit,
+        weight: formData.weight.trim(),
+        packaging: formData.packaging.trim(),
+        source: formData.source || 'manual',
         purchasePrice: parseFloat(formData.purchasePrice) || 0,
         sellingPrice: parseFloat(formData.sellingPrice) || 0,
         mrp: parseFloat(formData.mrp) || 0,
@@ -603,20 +719,31 @@ export default function ProductForm() {
           </div>
         </div>
 
-        {/* 1-Click Voice Assistant Button */}
-        <Button
-          type="button"
-          onClick={handleVoiceInput}
-          variant="outline"
-          className={`gap-2 text-xs font-bold border-2 transition-all ${
-            isListening 
-              ? 'bg-rose-500/10 border-rose-500 text-rose-600 dark:text-rose-400 animate-pulse' 
-              : 'border-primary/40 text-primary hover:bg-primary/10'
-          }`}
-        >
-          {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-          {isListening ? 'Listening...' : 'Voice Add'}
-        </Button>
+        {/* 1-Click Voice Assistant + Product DB Search */}
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setShowDbSearchModal(true)}
+            className="gap-1.5 text-xs font-bold border-indigo-400/50 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
+          >
+            <Globe className="h-4 w-4" />
+            Search Product Database
+          </Button>
+          <Button
+            type="button"
+            onClick={handleVoiceInput}
+            variant="outline"
+            className={`gap-2 text-xs font-bold border-2 transition-all ${
+              isListening 
+                ? 'bg-rose-500/10 border-rose-500 text-rose-600 dark:text-rose-400 animate-pulse' 
+                : 'border-primary/40 text-primary hover:bg-primary/10'
+            }`}
+          >
+            {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            {isListening ? 'Listening...' : 'Voice Add'}
+          </Button>
+        </div>
       </div>
 
       {voiceTranscript && (
@@ -812,6 +939,23 @@ export default function ProductForm() {
               <div className="space-y-2">
                 <Label htmlFor="brand" className="text-xs font-bold">Brand</Label>
                 <Input id="brand" value={formData.brand} onChange={handleChange} placeholder="e.g. Amul, Parle, Tata" />
+              </div>
+
+              {/* Subcategory */}
+              <div className="space-y-2">
+                <Label htmlFor="subcategory" className="text-xs font-bold">Subcategory</Label>
+                <Input id="subcategory" value={formData.subcategory} onChange={handleChange} placeholder="e.g. Biscuits, Toned Milk, Chips" />
+              </div>
+
+              {/* Weight & Packaging Info */}
+              <div className="space-y-2">
+                <Label htmlFor="weight" className="text-xs font-bold">Net Weight / Quantity</Label>
+                <Input id="weight" value={formData.weight} onChange={handleChange} placeholder="e.g. 250 g, 1 kg, 500 ml" />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="packaging" className="text-xs font-bold">Packaging Information</Label>
+                <Input id="packaging" value={formData.packaging} onChange={handleChange} placeholder="e.g. Plastic packet, Tetra Pak, Bottle" />
               </div>
 
               {/* Unit */}
@@ -1368,9 +1512,24 @@ export default function ProductForm() {
               </div>
 
               <div className="space-y-2 md:col-span-2">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label htmlFor="barcode" className="text-xs font-bold">Barcode (EAN-13 / Code-128)</Label>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!formData.barcode.trim() || lookupStatus === 'loading'}
+                      onClick={() => handleBarcodeLookup()}
+                      className="h-8 px-3 text-xs border-indigo-400 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:border-indigo-700 dark:text-indigo-300 dark:bg-indigo-950/40 font-bold"
+                    >
+                      {lookupStatus === 'loading' ? (
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Globe className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      Auto Lookup Barcode
+                    </Button>
                     <Button 
                       type="button" 
                       variant="outline" 
@@ -1395,9 +1554,42 @@ export default function ProductForm() {
                   id="barcode" 
                   value={formData.barcode}
                   onChange={handleChange}
-                  placeholder={formData.isLoose ? `Optional (Short code "${formData.shortCode || '1'}" will be used)` : "Scan with gun or enter barcode"} 
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && formData.barcode.trim().length >= 4) {
+                      e.preventDefault();
+                      handleBarcodeLookup();
+                    }
+                  }}
+                  placeholder={formData.isLoose ? `Optional (Short code "${formData.shortCode || '1'}" will be used)` : "Scan barcode or type and press Enter for Open Food Facts auto-fill"} 
                   className="font-mono font-bold"
                 />
+
+                {lookupStatus !== 'idle' && lookupMessage && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                      lookupStatus === 'found_local'
+                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 text-amber-900 dark:text-amber-200'
+                        : lookupStatus === 'found_external'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 text-emerald-900 dark:text-emerald-200'
+                          : lookupStatus === 'loading'
+                            ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-300 text-indigo-800 dark:text-indigo-200'
+                            : 'bg-muted border-border text-muted-foreground'
+                    }`}
+                  >
+                    <span className="font-medium">{lookupMessage}</span>
+                    {duplicateProductMatch && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => navigate(`/products/${duplicateProductMatch.id}`)}
+                        className="h-7 text-xs font-bold border-amber-500 text-amber-900 dark:text-amber-200"
+                      >
+                        Open Existing Product
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Live Thermal Sticker Preview */}
@@ -1484,15 +1676,28 @@ export default function ProductForm() {
         <CameraScanner 
           onScan={(code) => {
             setFormData(prev => ({ ...prev, barcode: code }));
-            const match = findFMCGByBarcode(code);
-            if (match && !formData.name) {
-              applyFMCGTemplate(match);
-            }
             setShowScanner(false);
+            handleBarcodeLookup(code);
           }}
           onClose={() => setShowScanner(false)}
         />
       )}
+
+      <ProductDbSearchModal
+        isOpen={showDbSearchModal}
+        onClose={() => setShowDbSearchModal(false)}
+        localProducts={existingShopProducts}
+        onSelectCandidate={(cand) => {
+          applyExternalCandidate(cand);
+          setLookupStatus('found_external');
+          setLookupMessage(`Selected "${cand.name}" — set Purchase Price, Selling Price & Stock before saving.`);
+          setShowDbSearchModal(false);
+        }}
+        onSelectExisting={(prod) => {
+          setShowDbSearchModal(false);
+          navigate(`/products/${prod.id}`);
+        }}
+      />
 
       {/* Category Creation & Management Modal */}
       {showCategoryModal && (

@@ -8,7 +8,7 @@ import {
   Package, Search, AlertTriangle, Loader2, Save, 
   Trash2, CheckCircle2, History,
   TrendingDown, Sparkles, Plus, X, 
-  Camera, Upload, BrainCircuit, ScanBarcode
+  Camera, Upload, BrainCircuit, ScanBarcode, MessageCircle, Tag
 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -17,6 +17,22 @@ import type { Product, DamagedItem, StockMovement, Transaction } from '../types'
 interface AiScanRow extends ParsedInvoiceItem {
   selected: boolean;
   existingStock: number;
+}
+
+function formatCompactINR(amount: number): string {
+  const n = Number(amount || 0);
+  const abs = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (abs >= 1e12) return `${sign}₹${(abs / 1e12).toFixed(2)} Lakh Cr`;
+  if (abs >= 1e7) return `${sign}₹${(abs / 1e7).toFixed(2)} Cr`;
+  return `${sign}₹${abs.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+}
+
+function formatCompactUnits(units: number): string {
+  const n = Number(units || 0);
+  const abs = Math.abs(n);
+  if (abs >= 1e7) return `${(n / 1e7).toFixed(2)} Cr`;
+  return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 }
 
 export default function Inventory() {
@@ -36,6 +52,10 @@ export default function Inventory() {
   // Inline Stock Edits
   const [stockEdits, setStockEdits] = useState<Record<string, number>>({});
   const [rackEdits, setRackEdits] = useState<Record<string, string>>({});
+  const [abnormalFixDrafts, setAbnormalFixDrafts] = useState<Record<string, string>>({});
+  const [fixingAbnormalId, setFixingAbnormalId] = useState<string | null>(null);
+  const [clearingId, setClearingId] = useState<string | null>(null);
+  const [clearanceBanner, setClearanceBanner] = useState<string>('');
 
   // AI Scan States (Barcode Live Scan + OCR Photo Scan)
   const [showCameraScanner, setShowCameraScanner] = useState(false);
@@ -150,6 +170,11 @@ export default function Inventory() {
     };
   }, [products]);
 
+  const abnormalStockProducts = useMemo(
+    () => products.filter(p => Number(p.stock || 0) > 100000),
+    [products]
+  );
+
   // Expiry Analysis
   const expiryAnalysis = useMemo(() => {
     const today = new Date();
@@ -229,8 +254,48 @@ export default function Inventory() {
 
   // Handle Inline Stock or Rack Change
   const handleStockChange = (productId: string, val: string) => {
-    const num = parseInt(val, 10);
-    setStockEdits(prev => ({ ...prev, [productId]: isNaN(num) ? 0 : num }));
+    const num = parseFloat(val);
+    if (!isNaN(num) && num > 100000) {
+      alert('Stock value cannot exceed 1,00,000. It looks like a barcode was scanned into the stock field.');
+      return;
+    }
+    setStockEdits(prev => ({ ...prev, [productId]: isNaN(num) ? 0 : Math.max(0, num) }));
+  };
+
+  const handleFixAbnormalStock = async (product: Product) => {
+    const raw = abnormalFixDrafts[product.id];
+    const nextVal = parseFloat(raw);
+    if (isNaN(nextVal) || nextVal < 0 || nextVal > 100000) {
+      alert('Please enter a valid stock quantity between 0 and 1,00,000.');
+      return;
+    }
+    setFixingAbnormalId(product.id);
+    try {
+      const prevStock = Number(product.stock || 0);
+      await api.products.update(product.id, { stock: nextVal });
+      await api.stockMovements.log({
+        id: crypto.randomUUID(),
+        productId: product.id,
+        productName: product.name,
+        type: 'audit_adjustment',
+        qty: Math.abs(nextVal - prevStock),
+        previousStock: prevStock,
+        newStock: nextVal,
+        reason: 'Fixed abnormal stock value',
+        createdAt: new Date().toISOString()
+      });
+      invalidateProductsCache();
+      setAbnormalFixDrafts(prev => {
+        const next = { ...prev };
+        delete next[product.id];
+        return next;
+      });
+      await loadData();
+    } catch (err: any) {
+      alert('Failed to update stock: ' + (err.message || 'Unknown error'));
+    } finally {
+      setFixingAbnormalId(null);
+    }
   };
 
   const handleRackChange = (productId: string, val: string) => {
@@ -795,6 +860,29 @@ export default function Inventory() {
           ) : null}
 
           <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const lowItems = products.filter(p => !p.isLoose && Number(p.stock || 0) <= Number(p.minStock || 5));
+              if (lowItems.length === 0) {
+                alert('All items are above minimum stock levels!');
+                return;
+              }
+              const shopName = shopData?.shopName || shopData?.name || 'Kirana Store';
+              const lines = lowItems.slice(0, 40).map((p, idx) => {
+                const needQty = p.reorderQty || Math.max(10, ((p.minStock || 5) * 2) - Math.max(0, Math.floor(Number(p.stock || 0))));
+                return `${idx + 1}. *${p.name}* — Order: ${needQty} ${p.unit || 'pcs'} (In Stock: ${p.stock || 0})`;
+              });
+              const moreNote = lowItems.length > 40 ? `\n...plus ${lowItems.length - 40} more low-stock items` : '';
+              const text = `*📦 Low-Stock Reorder Sheet — ${shopName}*\n*Date:* ${new Date().toLocaleDateString('en-IN')}\n\n${lines.join('\n')}${moreNote}\n\nPlease confirm availability & rates.`;
+              window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+            }}
+            className="text-xs font-bold h-9 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+          >
+            <MessageCircle className="h-4 w-4 mr-1.5" /> WhatsApp Reorder ({metrics.lowStockCount + metrics.outOfStockCount})
+          </Button>
+
+          <Button
             size="sm"
             onClick={() => setActiveTab('ai_scan')}
             className="bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white font-bold text-xs h-9 rounded-xl shadow-sm"
@@ -815,55 +903,123 @@ export default function Inventory() {
 
       {/* D-Mart Inventory Valuation Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
-        <div className="rounded-2xl border border-border/80 bg-card p-3.5 sm:p-4 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-muted-foreground uppercase">Total Stock Value (Cost)</span>
-            <span className="text-xs font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-md">At Cost</span>
+        <div className="rounded-2xl border border-border/80 bg-card p-3.5 sm:p-4 shadow-2xs min-w-0 overflow-hidden">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-muted-foreground uppercase truncate">Total Stock Value (Cost)</span>
+            <span className="text-xs font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-md shrink-0">At Cost</span>
           </div>
-          <p className="text-2xl font-black text-foreground mt-2">
-            ₹{metrics.totalCostValuation.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          <p
+            className="text-xl sm:text-2xl font-black text-foreground mt-2 tabular-nums truncate"
+            title={`₹${metrics.totalCostValuation.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+          >
+            {formatCompactINR(metrics.totalCostValuation)}
           </p>
-          <p className="text-[10px] text-muted-foreground mt-0.5">
-            <strong className="text-foreground">{metrics.totalProducts} Products</strong> • {metrics.totalStockPieces.toLocaleString()} Units In-Stock
+          <p
+            className="text-[10px] text-muted-foreground mt-0.5 truncate"
+            title={`${metrics.totalProducts} Products • ${metrics.totalStockPieces.toLocaleString('en-IN')} Units In-Stock`}
+          >
+            <strong className="text-foreground">{metrics.totalProducts} Products</strong> • {formatCompactUnits(metrics.totalStockPieces)} Units In-Stock
           </p>
         </div>
 
-        <div className="rounded-2xl border border-border/80 bg-card p-3.5 sm:p-4 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-muted-foreground uppercase">Retail Valuation</span>
-            <span className="text-xs font-bold text-emerald-600 bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 rounded-md">At Retail</span>
+        <div className="rounded-2xl border border-border/80 bg-card p-3.5 sm:p-4 shadow-2xs min-w-0 overflow-hidden">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-muted-foreground uppercase truncate">Retail Valuation</span>
+            <span className="text-xs font-bold text-emerald-600 bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 rounded-md shrink-0">At Retail</span>
           </div>
-          <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-2">
-            ₹{metrics.totalRetailValuation.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          <p
+            className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-2 tabular-nums truncate"
+            title={`₹${metrics.totalRetailValuation.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+          >
+            {formatCompactINR(metrics.totalRetailValuation)}
           </p>
-          <p className="text-[10px] text-muted-foreground mt-0.5">
-            Expected Profit: ₹{metrics.potentialProfit.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          <p
+            className="text-[10px] text-muted-foreground mt-0.5 truncate"
+            title={`Expected Profit: ₹${metrics.potentialProfit.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+          >
+            Expected Profit: {formatCompactINR(metrics.potentialProfit)}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-border/80 bg-card p-3.5 sm:p-4 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-muted-foreground uppercase">Low / Out of Stock</span>
-            <AlertTriangle className="h-4 w-4 text-amber-500" />
+        <div className="rounded-2xl border border-border/80 bg-card p-3.5 sm:p-4 shadow-2xs min-w-0 overflow-hidden">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-muted-foreground uppercase truncate">Low / Out of Stock</span>
+            <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
           </div>
-          <div className="flex items-baseline gap-2 mt-2">
-            <span className="text-2xl font-black text-amber-600">{metrics.lowStockCount}</span>
+          <div className="flex items-baseline gap-2 mt-2 flex-wrap">
+            <span className="text-xl sm:text-2xl font-black text-amber-600">{metrics.lowStockCount}</span>
             <span className="text-xs font-bold text-rose-600">({metrics.outOfStockCount} zero stock)</span>
           </div>
           <p className="text-[10px] text-muted-foreground mt-0.5">Requires Reordering</p>
         </div>
 
-        <div className="rounded-2xl border border-border/80 bg-card p-3.5 sm:p-4 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-muted-foreground uppercase">Dead Stock Capital</span>
-            <TrendingDown className="h-4 w-4 text-rose-500" />
+        <div className="rounded-2xl border border-border/80 bg-card p-3.5 sm:p-4 shadow-2xs min-w-0 overflow-hidden">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-muted-foreground uppercase truncate">Dead Stock Capital</span>
+            <TrendingDown className="h-4 w-4 text-rose-500 shrink-0" />
           </div>
-          <p className="text-2xl font-black text-rose-600 dark:text-rose-400 mt-2">
-            ₹{stockMovementAnalysis.totalDeadStockCapital.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          <p
+            className="text-xl sm:text-2xl font-black text-rose-600 dark:text-rose-400 mt-2 tabular-nums truncate"
+            title={`₹${stockMovementAnalysis.totalDeadStockCapital.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+          >
+            {formatCompactINR(stockMovementAnalysis.totalDeadStockCapital)}
           </p>
           <p className="text-[10px] text-muted-foreground mt-0.5">{stockMovementAnalysis.deadStock.length} items without sales</p>
         </div>
       </div>
+
+      {/* Abnormal Stock Alert (e.g., Barcode accidentally scanned into Stock field) */}
+      {abnormalStockProducts.length > 0 && (
+        <div className="rounded-2xl border-2 border-rose-400 dark:border-rose-700 bg-rose-50/90 dark:bg-rose-950/40 p-3.5 sm:p-4 space-y-2.5">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-sm font-black text-rose-900 dark:text-rose-200">
+                Abnormal Stock Detected ({abnormalStockProducts.length} {abnormalStockProducts.length === 1 ? 'item' : 'items'})
+              </h3>
+              <p className="text-xs text-rose-700 dark:text-rose-300">
+                This usually happens when a barcode gets scanned into the Stock input box and inflates total stock valuation. Enter the real stock below and click Fix &amp; Save:
+              </p>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {abnormalStockProducts.map(prod => (
+              <div
+                key={prod.id}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-background border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-foreground truncate">{prod.name}</p>
+                  <p className="text-[11px] text-muted-foreground font-mono">
+                    Current Stock: <span className="text-rose-600 font-bold">{Number(prod.stock || 0).toLocaleString('en-IN')}</span>
+                    {prod.barcode ? ` • Barcode: ${prod.barcode}` : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Input
+                    type="number"
+                    min="0"
+                    max="100000"
+                    placeholder="Real stock (e.g. 36)"
+                    value={abnormalFixDrafts[prod.id] ?? ''}
+                    onChange={e => setAbnormalFixDrafts(prev => ({ ...prev, [prod.id]: e.target.value }))}
+                    className="h-8 w-36 text-xs font-bold"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={fixingAbnormalId === prod.id}
+                    onClick={() => handleFixAbnormalStock(prod)}
+                    className="h-8 px-3 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+                  >
+                    {fixingAbnormalId === prod.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Fix & Save'}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Tabs Navigation */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-hide border-b border-border/70 text-xs font-bold">
@@ -1503,8 +1659,13 @@ export default function Inventory() {
           </div>
 
           <div className="rounded-2xl border border-border/80 bg-card overflow-hidden">
-            <div className="p-3 bg-muted/40 font-bold text-xs border-b">
-              Expiring Products List (Expiry Tracker)
+            <div className="p-3 bg-muted/40 font-bold text-xs border-b flex flex-wrap items-center justify-between gap-2">
+              <span>Expiring Products List (Expiry Tracker & 1-Click Clearance)</span>
+              {clearanceBanner && (
+                <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-full">
+                  {clearanceBanner}
+                </span>
+              )}
             </div>
             <div className="divide-y divide-border/60">
               {[...expiryAnalysis.expired, ...expiryAnalysis.expiringSoon7, ...expiryAnalysis.expiringSoon30].length === 0 ? (
@@ -1515,16 +1676,52 @@ export default function Inventory() {
                 [...expiryAnalysis.expired, ...expiryAnalysis.expiringSoon7, ...expiryAnalysis.expiringSoon30].map(p => {
                   const expDate = p.expiryDate ? new Date(p.expiryDate) : null;
                   const isExpired = expDate ? expDate < new Date() : false;
+                  const currSell = Number(p.sellingPrice || 0);
+                  const basePrice = Math.max(currSell, Number(p.mrp || 0));
+
+                  const applyClearance = async (pct: number) => {
+                    if (basePrice <= 0) return;
+                    const discounted = Math.max(1, Math.round(basePrice * (1 - pct / 100)));
+                    setClearingId(p.id);
+                    try {
+                      await api.products.update(p.id, { sellingPrice: discounted });
+                      invalidateProductsCache();
+                      setProducts(prev => prev.map(item => item.id === p.id ? { ...item, sellingPrice: discounted } : item));
+                      setClearanceBanner(`✅ Applied ${pct}% OFF to "${p.name}": ₹${discounted}`);
+                      setTimeout(() => setClearanceBanner(''), 4000);
+                    } catch (err: any) {
+                      alert(err.message || 'Failed to update clearance price.');
+                    } finally {
+                      setClearingId(null);
+                    }
+                  };
 
                   return (
-                    <div key={p.id} className="p-3.5 flex items-center justify-between">
+                    <div key={p.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div>
                         <p className="font-bold text-sm text-foreground">{p.name}</p>
                         <p className="text-xs text-muted-foreground">
-                          In-Stock: <span className="font-bold text-foreground">{p.stock} {p.unit}</span> | Rack: {p.rackLocation || '—'}
+                          In-Stock: <span className="font-bold text-foreground">{p.stock} {p.unit}</span> | Rack: {p.rackLocation || '—'} | Sell: <strong className="text-primary">₹{currSell}</strong>
+                          {Number(p.mrp || 0) > currSell ? <span className="ml-1 line-through opacity-70">MRP ₹{p.mrp}</span> : null}
                         </p>
                       </div>
-                      <div className="text-right">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!isExpired && basePrice > 0 && (
+                          <div className="flex items-center gap-1">
+                            {[10, 20, 50].map((pct) => (
+                              <button
+                                key={pct}
+                                type="button"
+                                disabled={clearingId === p.id}
+                                onClick={() => applyClearance(pct)}
+                                className="px-2 py-1 rounded-lg text-[11px] font-black border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                title={`Set selling price to ${pct}% OFF (₹${Math.max(1, Math.round(basePrice * (1 - pct / 100)))})`}
+                              >
+                                <Tag className="h-3 w-3" /> {pct}% OFF
+                              </button>
+                            ))}
+                          </div>
+                        )}
                         <span className={`text-xs font-black px-2.5 py-1 rounded-full ${
                           isExpired ? 'bg-rose-100 text-rose-700 dark:bg-rose-950' : 'bg-amber-100 text-amber-800 dark:bg-amber-950'
                         }`}>

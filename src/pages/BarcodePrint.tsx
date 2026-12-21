@@ -11,6 +11,7 @@ import JsBarcode from 'jsbarcode';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
+import { NonBarcodePrintModal } from '../components/products/NonBarcodePrintModal';
 
 // Common loose grocery presets for fast Kirana setup
 const LOOSE_PRESETS = [
@@ -48,6 +49,7 @@ export default function BarcodePrint() {
   const [bestBeforeDays, setBestBeforeDays] = useState('180');
   const [printCopies, setPrintCopies] = useState('12');
   const [labelFormat, setLabelFormat] = useState<'thermal-50x25' | 'thermal-50x35' | 'a4-24' | 'a4-40'>('thermal-50x25');
+  const [showNonBarcodePrintModal, setShowNonBarcodePrintModal] = useState(false);
 
   const previewSvgRef = useRef<SVGSVGElement | null>(null);
 
@@ -149,7 +151,15 @@ export default function BarcodePrint() {
             Print scan-ready barcode price labels for loose items (sugar, pulses, grains, oil, spices)
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setShowNonBarcodePrintModal(true)}
+            className="gap-2 border-amber-400 text-amber-700 bg-amber-50 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-300 dark:bg-amber-950/40 font-semibold"
+          >
+            <Printer className="h-4 w-4" /> Non-Barcode A–Z List Print
+          </Button>
           <Button onClick={handlePrint} className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-md">
             <Printer className="h-4 w-4" /> Print {totalCopies} Labels Now
           </Button>
@@ -514,6 +524,13 @@ export default function BarcodePrint() {
           ))}
         </div>
       </div>
+
+      <NonBarcodePrintModal
+        isOpen={showNonBarcodePrintModal}
+        onClose={() => setShowNonBarcodePrintModal(false)}
+        products={products}
+        shopName={shopTitle}
+      />
     </div>
   );
 }

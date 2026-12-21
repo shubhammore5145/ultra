@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React from 'react';
 import { 
   Database, 
   ShieldCheck, 
@@ -9,6 +9,7 @@ import {
   RefreshCw 
 } from 'lucide-react';
 import { Button } from '../ui/button';
+import { getShopJson } from '../../lib/shopStorage';
 
 interface DataVaultSettingsTabProps {
   isExporting: boolean;
@@ -35,6 +36,13 @@ export function DataVaultSettingsTab({
   handleClearCorruptCache,
   shopData
 }: DataVaultSettingsTabProps) {
+  const lastBackupIso = shopData?.shopId
+    ? getShopJson<string>('shop_last_backup_at', '', shopData.shopId)
+    : '';
+  const daysSinceBackup = lastBackupIso
+    ? Math.floor((Date.now() - new Date(lastBackupIso).getTime()) / (1000 * 60 * 60 * 24))
+    : null;
+
   return (
     <div className="bg-card text-card-foreground border rounded-xl shadow-sm mt-8 overflow-hidden">
       <div className="p-6 border-b bg-gradient-to-r from-blue-500/10 via-indigo-500/10 to-purple-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -168,13 +176,22 @@ export function DataVaultSettingsTab({
         </div>
 
         {/* Security & Isolation Notice */}
-        <div className="p-4 rounded-xl border border-blue-500/20 bg-blue-500/5 text-xs text-muted-foreground flex items-start gap-3">
-          <ShieldCheck className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-bold text-foreground mb-0.5">Data Privacy and Isolation Guarantee:</p>
-            <p>
-              Your store data (Shop ID: <span className="font-mono font-bold text-foreground">{shopData?.shopId}</span>) is private and never shared with any other store or third party. All communication is protected with HTTPS and JWT authentication.
-            </p>
+        <div className="p-4 rounded-xl border border-blue-500/20 bg-blue-500/5 text-xs text-muted-foreground space-y-2">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-foreground mb-0.5">Data Safety &amp; Zero-Cost Backup Checklist:</p>
+              <p>
+                Your store data (Shop ID: <span className="font-mono font-bold text-foreground">{shopData?.shopId}</span>) is stored in MongoDB Atlas Cloud and cached offline in your browser.
+                Last Downloaded Backup:{' '}
+                <strong className={daysSinceBackup !== null && daysSinceBackup <= 7 ? 'text-emerald-600' : 'text-amber-600'}>
+                  {lastBackupIso ? `${new Date(lastBackupIso).toLocaleDateString('en-IN')} (${daysSinceBackup}d ago)` : 'Not downloaded yet — download one today!'}
+                </strong>
+              </p>
+              <p className="mt-1">
+                Tip: Download a backup JSON once a week and save it in Google Drive or a USB pendrive for 100% free disaster protection.
+              </p>
+            </div>
           </div>
         </div>
       </div>

@@ -3,13 +3,13 @@ import {
   ShoppingCart, Printer, AlertTriangle, Loader2, Plus, 
   Building2, Receipt, Search, Trash, CheckCircle2, 
   Phone, MapPin, PackagePlus, Eye, X, MessageSquare, Sparkles, ArrowRight,
-  Camera, Upload
+  Camera, Upload, IndianRupee, History
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import type { Product } from '../types';
+import type { Product, SupplierPayment } from '../types';
 import { WholesalerBillScannerModal } from '../components/WholesalerBillScannerModal';
 
 interface Supplier {
@@ -53,6 +53,7 @@ export default function Purchases() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [lowStockProducts, setLowStockProducts] = useState<Product[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
   const [loading, setLoading] = useState(true);
 
   // New Purchase Bill Form State
@@ -89,20 +90,30 @@ export default function Purchases() {
   const [showInvoiceScanModal, setShowInvoiceScanModal] = useState(false);
   const [scanSuccessSummary, setScanSuccessSummary] = useState<{ invoiceNo: string; itemsCount: number; totalAmount: number; newProductsCount: number } | null>(null);
 
+  // Supplier Payment Modal State
+  const [payingSupplier, setPayingSupplier] = useState<Supplier | null>(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<'Cash' | 'UPI' | 'Bank'>('Cash');
+  const [payNotes, setPayNotes] = useState('');
+  const [payDate, setPayDate] = useState(new Date().toISOString().split('T')[0]);
+  const [paySaving, setPaySaving] = useState(false);
+
   // Search Filter
   const [searchTerm, setSearchTerm] = useState('');
 
   const loadAllData = async () => {
     try {
-      const [prods, supps, purchs] = await Promise.all([
+      const [prods, supps, purchs, payments] = await Promise.all([
         api.products.list(),
         api.suppliers.list(),
-        api.purchases.list()
+        api.purchases.list(),
+        api.suppliers.listPayments().catch(() => [])
       ]);
       const safeProds = Array.isArray(prods) ? prods : [];
       setProducts(safeProds);
       setSuppliers(Array.isArray(supps) ? supps : []);
       setPurchases(Array.isArray(purchs) ? purchs : []);
+      setSupplierPayments(Array.isArray(payments) ? payments : []);
       
       const lowStock = safeProds.filter((p: Product) => (p.stock || 0) <= (p.minStock || 0));
       setLowStockProducts(lowStock);
@@ -206,18 +217,6 @@ export default function Purchases() {
         items: billItems,
         notes: billNotes
       });
-
-      // Update supplier balance if unpaid
-      if (billSupplierId && paid < billTotalAmount) {
-        const supp = suppliers.find(s => s.id === billSupplierId);
-        if (supp) {
-          const remaining = billTotalAmount - paid;
-          await api.suppliers.update(supp.id, {
-            ...supp,
-            balance: Number(supp.balance || 0) + remaining
-          });
-        }
-      }
 
       alert('🎉 Purchase bill saved and inventory stock updated successfully!');
       setShowBillModal(false);
@@ -587,35 +586,97 @@ export default function Purchases() {
                         </p>
                       )}
 
-                      <div className="pt-2 border-t flex justify-end gap-2">
-                        <Button 
-                          variant="ghost" 
-                          size="sm" 
+                      <div className="pt-2 border-t flex items-center justify-between gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs font-bold border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
                           onClick={() => {
-                            setSupplierForm({
-                              id: supplier.id,
-                              name: supplier.name,
-                              phone: supplier.phone || '',
-                              address: supplier.address || '',
-                              gstNumber: supplier.gstNumber || '',
-                              balance: supplier.balance || 0
-                            });
-                            setShowSupplierModal(true);
+                            setPayingSupplier(supplier);
+                            setPayAmount(Number(supplier.balance || 0) > 0 ? String(Number(supplier.balance).toFixed(0)) : '');
+                            setPayMethod('Cash');
+                            setPayNotes('');
+                            setPayDate(new Date().toISOString().split('T')[0]);
                           }}
                         >
-                          Edit
+                          <IndianRupee className="h-3.5 w-3.5 mr-1" /> Pay Supplier
                         </Button>
-                        <Button 
-                          variant="ghost" 
-                          size="sm" 
-                          className="text-red-500 hover:text-red-600 hover:bg-red-50"
-                          onClick={() => handleDeleteSupplier(supplier.id, supplier.name)}
-                        >
-                          <Trash className="h-4 w-4" />
-                        </Button>
+                        <div className="flex items-center gap-1">
+                          <Button 
+                            variant="ghost" 
+                            size="sm" 
+                            onClick={() => {
+                              setSupplierForm({
+                                id: supplier.id,
+                                name: supplier.name,
+                                phone: supplier.phone || '',
+                                address: supplier.address || '',
+                                gstNumber: supplier.gstNumber || '',
+                                balance: supplier.balance || 0
+                              });
+                              setShowSupplierModal(true);
+                            }}
+                          >
+                            Edit
+                          </Button>
+                          <Button 
+                            variant="ghost" 
+                            size="sm" 
+                            className="text-red-500 hover:text-red-600 hover:bg-red-50"
+                            onClick={() => handleDeleteSupplier(supplier.id, supplier.name)}
+                          >
+                            <Trash className="h-4 w-4" />
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   ))
+                )}
+              </div>
+
+              {/* Supplier Payment Ledger History */}
+              <div className="bg-card border rounded-xl overflow-hidden shadow-xs">
+                <div className="p-4 border-b bg-muted/40 flex items-center justify-between">
+                  <h3 className="font-bold text-sm flex items-center gap-2">
+                    <History className="h-4 w-4 text-primary" /> Supplier Payment History ({supplierPayments.length})
+                  </h3>
+                  <span className="text-xs text-muted-foreground font-semibold">
+                    Total Payable: ₹{suppliers.reduce((s, x) => s + Math.max(0, Number(x.balance || 0)), 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                  </span>
+                </div>
+                {supplierPayments.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    No supplier payments recorded yet. Click <strong>Pay Supplier</strong> on any wholesaler card to settle dues.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-muted/50 text-muted-foreground uppercase text-[10px] font-bold border-b">
+                        <tr>
+                          <th className="px-4 py-2.5">Date</th>
+                          <th className="px-4 py-2.5">Supplier</th>
+                          <th className="px-4 py-2.5">Mode</th>
+                          <th className="px-4 py-2.5">Notes</th>
+                          <th className="px-4 py-2.5 text-right">Paid Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {supplierPayments.slice(0, 50).map((pmt) => (
+                          <tr key={pmt.id} className="hover:bg-muted/30">
+                            <td className="px-4 py-2.5 text-muted-foreground font-mono">{pmt.paymentDate || pmt.createdAt.slice(0, 10)}</td>
+                            <td className="px-4 py-2.5 font-bold text-foreground">{pmt.supplierName}</td>
+                            <td className="px-4 py-2.5">
+                              <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-bold">
+                                {pmt.paymentMethod}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 text-muted-foreground">{pmt.notes || '—'}</td>
+                            <td className="px-4 py-2.5 text-right font-black text-emerald-600">₹{Number(pmt.amount || 0).toFixed(2)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </div>
             </div>
@@ -1119,6 +1180,116 @@ export default function Purchases() {
           loadAllData();
         }}
       />
+
+      {/* PAY SUPPLIER / SETTLE LEDGER MODAL */}
+      {payingSupplier && (
+        <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const amt = Number(payAmount);
+              if (!amt || amt <= 0) {
+                alert('Please enter a valid payment amount.');
+                return;
+              }
+              setPaySaving(true);
+              try {
+                await api.suppliers.recordPayment({
+                  supplierId: payingSupplier.id,
+                  amount: amt,
+                  paymentMethod: payMethod,
+                  notes: payNotes.trim(),
+                  paymentDate: payDate
+                });
+                setPayingSupplier(null);
+                await loadAllData();
+                alert(`✅ Recorded ₹${amt.toFixed(2)} payment to ${payingSupplier.name}.`);
+              } catch (err: any) {
+                alert(err.message || 'Failed to record supplier payment.');
+              } finally {
+                setPaySaving(false);
+              }
+            }}
+            className="bg-card text-card-foreground border shadow-2xl rounded-2xl w-full max-w-md p-6 space-y-4 animate-in zoom-in-95 duration-200"
+          >
+            <div className="flex justify-between items-center border-b pb-3">
+              <div>
+                <h3 className="font-bold text-lg">Pay Supplier</h3>
+                <p className="text-xs text-muted-foreground">
+                  {payingSupplier.name} • Pending Payable: <strong className="text-red-500">₹{Number(payingSupplier.balance || 0).toFixed(2)}</strong>
+                </p>
+              </div>
+              <Button type="button" variant="ghost" size="icon" onClick={() => setPayingSupplier(null)}>
+                <X className="h-5 w-5" />
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold">Amount (₹) *</label>
+                <Input
+                  required
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  placeholder="0.00"
+                  className="h-11 text-lg font-black"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold">Payment Date</label>
+                <Input
+                  type="date"
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                  className="h-11"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold">Payment Mode</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(['Cash', 'UPI', 'Bank'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setPayMethod(mode)}
+                    className={`h-10 rounded-xl font-bold text-xs border transition-colors cursor-pointer ${
+                      payMethod === mode
+                        ? 'bg-emerald-600 text-white border-emerald-700'
+                        : 'bg-muted/40 text-foreground border-border hover:bg-muted'
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold">Notes / Reference (Optional)</label>
+              <Input
+                value={payNotes}
+                onChange={(e) => setPayNotes(e.target.value)}
+                placeholder="e.g. Bill #124 settled via PhonePe"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t">
+              <Button type="button" variant="outline" onClick={() => setPayingSupplier(null)} disabled={paySaving}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={paySaving} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
+                {paySaving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <CheckCircle2 className="h-4 w-4 mr-1.5" />}
+                Save Payment
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

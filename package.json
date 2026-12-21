@@ -16,6 +16,7 @@
     "dev:all": "node scripts/dev.cjs",
     "server": "node backend/server.js",
     "build": "vite build",
+    "backup": "node scripts/backup_mongodb.cjs",
     "start": "node backend/server.js",
     "lint": "oxlint",
     "preview": "vite preview",
@@ -54,6 +55,7 @@
     "recharts": "^3.10.1",
     "tailwind-merge": "^3.7.0",
     "tesseract.js": "^7.0.0",
+    "xlsx": "^0.18.5",
     "zod": "^3.25.76"
   },
   "devDependencies": {

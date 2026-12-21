@@ -514,59 +514,71 @@ export default function Settings() {
   const handleExportShopBackup = async () => {
     setIsExporting(true);
     try {
-      const [products, customers, transactions, udhar, expenses, suppliers] = await Promise.all([
-        api.products.list().catch(() => []),
-        api.customers.list().catch(() => []),
-        api.transactions.list().catch(() => []),
-        api.udhar.list().catch(() => []),
-        api.expenses.list().catch(() => []),
-        api.suppliers.list().catch(() => [])
-      ]);
+      let backupData: any = null;
+      try {
+        backupData = await api.shopBackup.export();
+      } catch {
+        // Fallback when offline or backend endpoint unreachable
+        const [products, customers, transactions, udhar, expenses, suppliers] = await Promise.all([
+          api.products.list().catch(() => []),
+          api.customers.list().catch(() => []),
+          api.transactions.list({ all: true }).catch(() => []),
+          api.udhar.list().catch(() => []),
+          api.expenses.list().catch(() => []),
+          api.suppliers.list().catch(() => [])
+        ]);
+        backupData = {
+          version: '2.0',
+          exportedAt: new Date().toISOString(),
+          shopId: shopData?.shopId,
+          shopInfo: {
+            name: formData.shopName,
+            owner: formData.ownerName,
+            phone: formData.phone,
+            address: formData.address,
+            gstNumber: formData.gstNumber,
+            upiId: formData.upiId
+          },
+          settings: {
+            hardware: hardwareSettings,
+            whatsapp: whatsappSettings
+          },
+          counts: {
+            products: Array.isArray(products) ? products.length : 0,
+            customers: Array.isArray(customers) ? customers.length : 0,
+            transactions: Array.isArray(transactions) ? transactions.length : 0,
+            udhar: Array.isArray(udhar) ? udhar.length : 0,
+            expenses: Array.isArray(expenses) ? expenses.length : 0
+          },
+          data: {
+            products: Array.isArray(products) ? products : [],
+            customers: Array.isArray(customers) ? customers : [],
+            transactions: Array.isArray(transactions) ? transactions : [],
+            udhar: Array.isArray(udhar) ? udhar : [],
+            expenses: Array.isArray(expenses) ? expenses : [],
+            suppliers: Array.isArray(suppliers) ? suppliers : []
+          }
+        };
+      }
 
-      const backupData = {
-        version: '1.0',
-        exportedAt: new Date().toISOString(),
-        shopId: shopData?.shopId,
-        shopInfo: {
-          name: formData.shopName,
-          owner: formData.ownerName,
-          phone: formData.phone,
-          address: formData.address,
-          gstNumber: formData.gstNumber,
-          upiId: formData.upiId
-        },
-        settings: {
-          hardware: hardwareSettings,
-          whatsapp: whatsappSettings
-        },
-        counts: {
-          products: Array.isArray(products) ? products.length : 0,
-          customers: Array.isArray(customers) ? customers.length : 0,
-          transactions: Array.isArray(transactions) ? transactions.length : 0,
-          udhar: Array.isArray(udhar) ? udhar.length : 0,
-          expenses: Array.isArray(expenses) ? expenses.length : 0
-        },
-        data: {
-          products: Array.isArray(products) ? products : [],
-          customers: Array.isArray(customers) ? customers : [],
-          transactions: Array.isArray(transactions) ? transactions : [],
-          udhar: Array.isArray(udhar) ? udhar : [],
-          expenses: Array.isArray(expenses) ? expenses : [],
-          suppliers: Array.isArray(suppliers) ? suppliers : []
-        }
-      };
-
-      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
+      const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
       const downloadAnchor = document.createElement('a');
       const shopSlug = (formData.shopName || 'Shop').replace(/[^a-zA-Z0-9]/g, '_');
       const dateStr = new Date().toISOString().slice(0, 10);
-      downloadAnchor.setAttribute('href', dataStr);
+      downloadAnchor.setAttribute('href', blobUrl);
       downloadAnchor.setAttribute('download', `MartGPT_Backup_${shopSlug}_${dateStr}.json`);
       document.body.appendChild(downloadAnchor);
       downloadAnchor.click();
       downloadAnchor.remove();
+      URL.revokeObjectURL(blobUrl);
 
-      alert(`✅ Full data backup saved successfully!\nCheck your downloads folder.\n(Products: ${backupData.counts.products}, Customers: ${backupData.counts.customers}, Bills: ${backupData.counts.transactions})`);
+      if (shopData?.shopId) {
+        setShopJson('shop_last_backup_at', new Date().toISOString(), shopData.shopId);
+      }
+
+      const c = backupData.counts || {};
+      alert(`✅ Full data backup saved successfully!\nCheck your Downloads folder.\n(Products: ${c.products || 0}, Customers: ${c.customers || 0}, Bills: ${c.transactions || 0}, Udhar: ${c.udhar || 0})`);
     } catch (err: any) {
       alert('Error downloading backup: ' + (err.message || 'Error'));
     } finally {
@@ -599,37 +611,15 @@ export default function Settings() {
         if (!confirmRestore) return;
 
         setIsImporting(true);
-        let importedProds = 0;
-        for (const prod of (backup.data.products || [])) {
-          try {
-            await api.products.create({
-              name: prod.name,
-              barcode: prod.barcode || '',
-              sellingPrice: prod.sellingPrice || prod.price || 0,
-              purchasePrice: prod.purchasePrice || 0,
-              stock: prod.stock || 0,
-              unit: prod.unit || 'pcs',
-              category: prod.category || 'General',
-              isLoose: Boolean(prod.isLoose)
-            });
-            importedProds++;
-          } catch {}
-        }
-
-        let importedCusts = 0;
-        for (const cust of (backup.data.customers || [])) {
-          try {
-            await api.customers.create({
-              name: cust.name,
-              phone: cust.phone || '',
-              address: cust.address || '',
-              totalBalance: cust.totalBalance || 0
-            });
-            importedCusts++;
-          } catch {}
-        }
-
-        alert(`✅ Restore complete!\n• Products restored: ${importedProds}/${prodsCount}\n• Customers restored: ${importedCusts}/${custsCount}`);
+        const restoreRes = await api.shopBackup.restore(backup);
+        const rc = restoreRes?.restoredCounts || {};
+        alert(
+          `✅ Safe Restore Complete (existing records untouched)!\n` +
+          `• Products added: ${rc.products || 0}\n` +
+          `• Customers added: ${rc.customers || 0}\n` +
+          `• Bills added: ${rc.transactions || 0}\n` +
+          `• Udhar logs added: ${rc.udhar || 0}`
+        );
         window.location.reload();
       } catch (err: any) {
         alert('Error restoring backup: ' + (err.message || 'Invalid JSON'));

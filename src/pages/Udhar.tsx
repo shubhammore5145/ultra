@@ -5,7 +5,7 @@ import { Input } from '../components/ui/input';
 import { 
   Search, Loader2, IndianRupee, History, TrendingUp, TrendingDown, 
   MessageCircle, BookOpen, X, Printer, Phone,
-  CheckCircle2, Send, ShieldCheck, Plus, UserPlus, User
+  CheckCircle2, Send, ShieldCheck, ShieldAlert, Plus, UserPlus, User
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -60,6 +60,7 @@ export default function Udhar() {
   const [directName, setDirectName] = useState('');
   const [directPhone, setDirectPhone] = useState('');
   const [directAddress, setDirectAddress] = useState('');
+  const [directCreditLimit, setDirectCreditLimit] = useState('');
   const [directAmount, setDirectAmount] = useState('');
   const [directNotes, setDirectNotes] = useState('');
   const [directType, setDirectType] = useState<'credit' | 'payment'>('credit');
@@ -67,6 +68,9 @@ export default function Udhar() {
   const [showDirectSuggestions, setShowDirectSuggestions] = useState(false);
   const [directSaving, setDirectSaving] = useState(false);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const [editingLimitCustomer, setEditingLimitCustomer] = useState<Customer | null>(null);
+  const [limitDraft, setLimitDraft] = useState('');
+  const [limitSaving, setLimitSaving] = useState(false);
 
   const normalizeDigits = (val?: string) => String(val || '').replace(/\D/g, '').slice(-10);
 
@@ -77,6 +81,7 @@ export default function Udhar() {
     setDirectName(onlyDigits ? '' : trimmed);
     setDirectPhone(onlyDigits ? trimmed.slice(0, 10) : '');
     setDirectAddress('');
+    setDirectCreditLimit('');
     setDirectAmount('');
     setDirectNotes('');
     setDirectType('credit');
@@ -156,6 +161,7 @@ export default function Udhar() {
           name: trimmedName,
           phone: cleanedPhone,
           address: directAddress.trim(),
+          creditLimit: directCreditLimit.trim() ? Number(directCreditLimit) : null,
           balance: 0,
           createdAt: new Date().toISOString()
         });
@@ -197,6 +203,7 @@ export default function Udhar() {
       setDirectName('');
       setDirectPhone('');
       setDirectAddress('');
+      setDirectCreditLimit('');
       setDirectAmount('');
       setDirectNotes('');
 
@@ -534,6 +541,35 @@ export default function Udhar() {
                       ₹{Number(customer.balance || 0).toFixed(2)}
                     </p>
                     <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">Balance</p>
+                    {Number(customer.creditLimit || 0) > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingLimitCustomer(customer);
+                          setLimitDraft(String(customer.creditLimit || ''));
+                        }}
+                        className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                          Number(customer.balance || 0) > Number(customer.creditLimit || 0)
+                            ? 'bg-rose-100 text-rose-700 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800'
+                            : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                        }`}
+                        title="Edit Credit Limit"
+                      >
+                        <ShieldAlert className="h-3 w-3" />
+                        Limit: ₹{Number(customer.creditLimit).toFixed(0)}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingLimitCustomer(customer);
+                          setLimitDraft('');
+                        }}
+                        className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border border-dashed border-border text-muted-foreground hover:text-foreground hover:border-primary/50 cursor-pointer"
+                      >
+                        + Credit Limit
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1121,6 +1157,22 @@ Thank you! 💐`}
                 )}
               </div>
 
+              {!directMatchedCustomer && (
+                <div className="space-y-1.5">
+                  <label className="text-sm font-semibold flex items-center gap-1.5">
+                    <ShieldAlert className="h-3.5 w-3.5 text-amber-500" /> Udhar Credit Limit (₹ Optional)
+                  </label>
+                  <Input
+                    type="number"
+                    min="0"
+                    value={directCreditLimit}
+                    onChange={(e) => setDirectCreditLimit(e.target.value)}
+                    placeholder="e.g. 5000 (Leave blank for no limit)"
+                    className="h-10"
+                  />
+                </div>
+              )}
+
               {/* Duplicate Phone Helper */}
               {phoneMatchedCustomer && (
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-xs flex items-center justify-between gap-2">
@@ -1234,6 +1286,72 @@ Thank you! 💐`}
               <span>Verified customer identity record</span>
               <Button size="sm" variant="outline" onClick={() => setPreviewAadhaar(null)}>
                 Close Preview
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Credit Limit Edit Modal */}
+      {editingLimitCustomer && (
+        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="bg-card text-card-foreground border shadow-2xl rounded-2xl w-full max-w-sm p-5 space-y-4 animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div>
+                <h3 className="font-bold text-base flex items-center gap-1.5">
+                  <ShieldAlert className="h-4 w-4 text-amber-500" /> Udhar Credit Limit
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {editingLimitCustomer.name} (Current Balance: ₹{Number(editingLimitCustomer.balance || 0).toFixed(0)})
+                </p>
+              </div>
+              <Button variant="ghost" size="icon" onClick={() => setEditingLimitCustomer(null)}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold">Maximum Allowed Udhar (₹)</label>
+              <Input
+                type="number"
+                min="0"
+                value={limitDraft}
+                onChange={(e) => setLimitDraft(e.target.value)}
+                placeholder="e.g. 5000 (blank or 0 removes limit)"
+                className="h-11 text-base font-bold"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                POS will alert & block new Udhar bills if customer balance exceeds this amount.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => setEditingLimitCustomer(null)} disabled={limitSaving}>
+                Cancel
+              </Button>
+              <Button
+                disabled={limitSaving}
+                onClick={async () => {
+                  setLimitSaving(true);
+                  try {
+                    const parsed = limitDraft.trim() === '' || Number(limitDraft) <= 0 ? null : Number(limitDraft);
+                    await api.customers.update(editingLimitCustomer.id, { creditLimit: parsed });
+                    await fetchCustomers();
+                    showToastBanner(
+                      parsed
+                        ? `Credit limit for ${editingLimitCustomer.name} set to ₹${parsed}.`
+                        : `Credit limit removed for ${editingLimitCustomer.name}.`
+                    );
+                    setEditingLimitCustomer(null);
+                  } catch (err: any) {
+                    alert(err.message || 'Failed to update credit limit.');
+                  } finally {
+                    setLimitSaving(false);
+                  }
+                }}
+              >
+                {limitSaving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : null}
+                Save Limit
               </Button>
             </div>
           </div>

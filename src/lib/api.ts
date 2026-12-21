@@ -379,7 +379,36 @@ export const api = {
       if (itemData) {
         addLocalRecycleItem('product', itemData);
       }
+      invalidateProductsCache();
       return fetchAPI(`/products/${id}`, { method: 'DELETE' });
+    },
+    lookupBarcode: (barcode: string) =>
+      fetchAPI(`/products/barcode-lookup/${encodeURIComponent(barcode.trim())}`, {
+        method: 'GET',
+        timeoutMs: 6500
+      }),
+    externalSearch: (query: string) =>
+      fetchAPI(`/products/external-search?q=${encodeURIComponent(query.trim())}`, {
+        method: 'GET',
+        timeoutMs: 6500
+      }),
+    bulkImport: async (items: any[], mode: 'skip_duplicates' | 'merge_metadata' = 'skip_duplicates') => {
+      const res = await fetchAPI('/products/bulk-import', {
+        method: 'POST',
+        body: JSON.stringify({ items, mode }),
+        timeoutMs: 25000
+      });
+      invalidateProductsCache();
+      return res;
+    },
+    mergeDuplicates: async (keepId: string, removeIds: string[], combineStock = true) => {
+      const res = await fetchAPI('/products/merge-duplicates', {
+        method: 'POST',
+        body: JSON.stringify({ keepId, removeIds, combineStock }),
+        timeoutMs: 15000
+      });
+      invalidateProductsCache();
+      return res;
     }
   },
   customers: {
@@ -404,7 +433,16 @@ export const api = {
     list: () => fetchAPI('/suppliers', { method: 'GET' }),
     create: (data: any) => fetchAPI('/suppliers', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: string, data: any) => fetchAPI(`/suppliers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
-    delete: (id: string) => fetchAPI(`/suppliers/${id}`, { method: 'DELETE' })
+    delete: (id: string) => fetchAPI(`/suppliers/${id}`, { method: 'DELETE' }),
+    listPayments: (supplierId?: string) =>
+      fetchAPI(`/suppliers/payments${supplierId ? `?supplierId=${encodeURIComponent(supplierId)}` : ''}`, { method: 'GET' }),
+    recordPayment: (data: {
+      supplierId: string;
+      amount: number;
+      paymentMethod?: 'Cash' | 'UPI' | 'Bank' | string;
+      notes?: string;
+      paymentDate?: string;
+    }) => fetchAPI('/suppliers/payments', { method: 'POST', body: JSON.stringify(data) })
   },
   purchases: {
     list: () => fetchAPI('/purchases', { method: 'GET' }),
@@ -565,6 +603,10 @@ export const api = {
   shops: {
     update: (data: any) => fetchAPI('/shops', { method: 'PUT', body: JSON.stringify(data) }),
     upgradePlan: (data: { plan: string; planExpiry?: string; couponCode?: string }) => fetchAPI('/shops/plan', { method: 'PUT', body: JSON.stringify(data) })
+  },
+  shopBackup: {
+    export: () => fetchAPI('/shop/backup', { method: 'GET', timeoutMs: 25000 }),
+    restore: (backup: any) => fetchAPI('/shop/restore', { method: 'POST', body: JSON.stringify(backup), timeoutMs: 30000 })
   },
   coupons: {
     validate: (data: { code: string; planName: string; price: number }) => fetchAPI('/coupons/validate', { method: 'POST', body: JSON.stringify(data) })
@@ -829,6 +871,15 @@ export const api = {
         headers: masterKey ? { 'x-superadmin-key': masterKey } : {},
         body: JSON.stringify(data)
       });
+    }
+  },
+  auditLogs: {
+    list: (params?: { limit?: number; entityType?: string }) => {
+      const sp = new URLSearchParams();
+      if (params?.limit) sp.set('limit', String(params.limit));
+      if (params?.entityType && params.entityType !== 'all') sp.set('entityType', params.entityType);
+      const q = sp.toString();
+      return fetchAPI(`/audit-logs${q ? `?${q}` : ''}`, { method: 'GET' });
     }
   }
 };

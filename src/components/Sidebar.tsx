@@ -4,7 +4,7 @@ import {
   FileText, Settings, ArrowLeftRight, Wallet,
   HelpCircle, ClipboardList, LogOut, X, Barcode, Bell,
   Receipt, TrendingUp, UserCheck, Trash2, Menu, RotateCcw,
-  PanelLeftClose
+  PanelLeftClose, BookOpen
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { hasPermission } from '../lib/permissions';
@@ -27,6 +27,7 @@ const navItems = [
   { name: 'Recycle Bin', href: '/recycle-bin', icon: Trash2, permissionKey: 'recycle_bin', roles: ['admin'], color: 'text-rose-500' },
   { name: 'Notifications', href: '/notifications', icon: Bell, permissionKey: 'notifications', roles: ['admin', 'cashier'], color: 'text-amber-500' },
   { name: 'Settings', href: '/settings', icon: Settings, permissionKey: 'settings', roles: ['admin'], color: 'text-slate-500' },
+  { name: 'User Guide', href: '/guide', icon: BookOpen, permissionKey: 'guide', roles: ['admin', 'cashier'], color: 'text-sky-500' },
   { name: 'Support', href: '/support', icon: HelpCircle, permissionKey: 'support', roles: ['admin', 'cashier'], color: 'text-green-500' },
 ];
 
@@ -35,7 +36,7 @@ export function Sidebar({ onCollapse, unreadNotifs = 0 }: { onCollapse?: () => v
   const { userData, shopData, logout } = useAuth();
   const filteredNav = navItems.filter(item => {
     if (userData?.role === 'admin') return true;
-    if (item.permissionKey === 'notifications' || item.permissionKey === 'support') return true;
+    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide') return true;
     return hasPermission(userData, item.permissionKey);
   });
 
@@ -173,7 +174,7 @@ export function MobileMoreMenu({
   const { userData, shopData, logout } = useAuth();
   const allItems = navItems.filter(item => {
     if (userData?.role === 'admin') return true;
-    if (item.permissionKey === 'notifications' || item.permissionKey === 'support') return true;
+    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide') return true;
     return hasPermission(userData, item.permissionKey);
   });
 

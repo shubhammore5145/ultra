@@ -18,6 +18,7 @@ import { usePlan } from '../contexts/PlanContext';
 import type { Product, CartItem, Customer, SalesReturn } from '../types';
 import { lookupProductByBarcode, type ExternalProductCandidate } from '../lib/externalProductLookup';
 import { ProductDbSearchModal } from '../components/products/ProductDbSearchModal';
+import { QuickCommerceProductCard } from '../components/products/QuickCommerceProductCard';
 import { compressImage } from '../lib/imageCompressor';
 import { getBillItemsReturnStatus, roundQty } from '../lib/salesReturnUtils';
 import { printReceiptElementThermal, getConfiguredPaperSize, printReturnVoucherThermal } from '../lib/printThermalHtml';
@@ -938,7 +939,7 @@ export default function POS() {
       setQuickAddImageUrl('');
       setQuickAddSource('manual');
       setQuickAddLookupStatus('loading');
-      setQuickAddLookupMessage('Searching Open Food Facts & Indian product database...');
+      setQuickAddLookupMessage('Searching Food, Gym DSLD, Beauty, Household & Pet DBs...');
       setShowPhysicalScannerReady(false);
       setShowScanner(false);
 
@@ -1554,6 +1555,14 @@ export default function POS() {
     ? cart.reduce((sum, item) => sum + ((Math.round((item.sellingPrice || 0) * item.qty * 100) / 100) * ((item.gst || 0) / 100)), 0)
     : 0;
   
+  const cartQtyMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of cart) {
+      map.set(item.id, (map.get(item.id) || 0) + Number(item.qty || 0));
+    }
+    return map;
+  }, [cart]);
+
   const topSellingProducts = useMemo(() => {
     const resolved: Product[] = [];
     for (const entry of topSellerCounts) {
@@ -2892,113 +2901,44 @@ export default function POS() {
           </div>
         )}
 
-        {/* Clean, Compact Product Cards Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3 md:overflow-y-auto md:flex-1 md:min-h-0 pr-0.5 pb-28 md:pb-4">
+        {/* Zepto-Style Quick-Commerce Product Cards Grid */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3 md:overflow-y-auto md:flex-1 md:min-h-0 pr-0.5 pb-28 md:pb-4">
           {loading ? (
             <div className="col-span-full flex justify-center py-12">
               <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
             </div>
           ) : visibleProducts.map(product => {
             const isLoose = Boolean((product as any).isLoose);
-            const shortCode = (product as any).shortCode;
             const availableStock = Number(product.stock ?? 0);
             const isOutOfStock = !isLoose && availableStock <= 0;
-            const isLowStock = !isLoose && !isOutOfStock && availableStock <= (product.minStock || 5);
-            
+            const inCartQty = cartQtyMap.get(product.id) || 0;
+            const effectivePricing = resolveEffectivePricing(product, Math.max(1, inCartQty || 1));
+
+            const handlePosAdd = () => {
+              if (isOutOfStock) {
+                triggerStockAlert(`⚠️ "${product.name}" is out of stock! (Available: 0)`);
+                return;
+              }
+              addToCart(product);
+            };
+
             return (
-              <div 
-                key={product.id} 
-                className={`group relative border rounded-2xl p-3 sm:p-3.5 transition-all duration-200 bg-card text-card-foreground flex flex-col justify-between ${
-                  isOutOfStock 
-                    ? 'opacity-65 border-rose-300/70 dark:border-rose-900/40 bg-rose-500/5 cursor-not-allowed' 
-                    : 'cursor-pointer hover:border-primary/60 hover:shadow-md active:scale-[0.98] border-border/80'
-                }`}
-                onClick={() => {
-                  if (isOutOfStock) {
-                    triggerStockAlert(`⚠️ "${product.name}" is out of stock! (Available: 0)`);
-                    return;
+              <QuickCommerceProductCard
+                key={product.id}
+                product={product}
+                mode="pos"
+                displayPrice={effectivePricing.sellingPrice}
+                inCartQty={inCartQty}
+                onCardClick={handlePosAdd}
+                onAdd={handlePosAdd}
+                onDecrement={() => {
+                  if (inCartQty <= 0.15 || (!Boolean((product as any).isLoose) && inCartQty <= 1)) {
+                    removeItem(product.id);
+                  } else {
+                    updateQty(product.id, -1);
                   }
-                  addToCart(product);
                 }}
-              >
-                {/* Top Badges */}
-                <div className="flex items-center justify-between gap-1 mb-2">
-                  <div className="flex items-center gap-1 flex-wrap overflow-hidden">
-                    {shortCode ? (
-                      <span className="bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono font-bold text-[10px] px-2 py-0.5 rounded-md border border-amber-500/30">
-                        ⚡ {shortCode}
-                      </span>
-                    ) : isLoose ? (
-                      <span className="bg-amber-500/10 text-amber-600 dark:text-amber-400 font-semibold text-[10px] px-2 py-0.5 rounded-md">
-                        Loose
-                      </span>
-                    ) : null}
-
-                    {product.brand ? (
-                      <span className="bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-bold text-[10px] px-1.5 py-0.5 rounded-md border border-indigo-500/20 truncate max-w-[105px]">
-                        🏷️ {product.brand}
-                      </span>
-                    ) : product.category ? (
-                      <span className="bg-muted text-muted-foreground font-medium text-[10px] px-1.5 py-0.5 rounded-md truncate max-w-[90px]">
-                        {product.category}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {isOutOfStock ? (
-                    <span className="text-[10px] font-black text-rose-600 bg-rose-100 dark:bg-rose-950/80 px-2 py-0.5 rounded-md border border-rose-300/50">
-                      Out of Stock (0)
-                    </span>
-                  ) : isLowStock ? (
-                    <span className="text-[10px] font-bold text-amber-600 bg-amber-100 dark:bg-amber-950/80 px-1.5 py-0.5 rounded-md">
-                      Only {availableStock} {product.unit || 'pcs'}
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-medium text-muted-foreground ml-auto">
-                      {product.stock} {product.unit || 'pcs'}
-                    </span>
-                  )}
-                </div>
-
-                {/* Image if available */}
-                {product.imageUrl ? (
-                  <div className="h-20 w-full mb-2 bg-white rounded-lg flex items-center justify-center overflow-hidden border border-border/40">
-                    <img src={product.imageUrl} alt={product.name} loading="lazy" decoding="async" className="h-full w-full object-contain p-1 group-hover:scale-105 transition-transform" />
-                  </div>
-                ) : null}
-
-                {/* Name */}
-                <h3 className="font-semibold text-xs sm:text-sm text-foreground line-clamp-2 leading-snug mb-2 group-hover:text-primary transition-colors">
-                  {product.name}
-                </h3>
-
-                {/* Bottom Price & Add */}
-                <div className="flex items-center justify-between pt-2 border-t border-border/40 mt-auto">
-                  <div className="min-w-0 pr-1">
-                    <p className="font-black text-sm sm:text-base text-primary">₹{product.sellingPrice}</p>
-                    {product.mrp && product.mrp > product.sellingPrice ? (
-                      <p className="text-[10px] text-muted-foreground line-through">₹{product.mrp}</p>
-                    ) : null}
-                    {Number(product.bulkMinQty || 0) > 0 && Number(product.bulkPrice || 0) > 0 && (
-                      <span className="inline-block mt-0.5 text-[10px] font-black bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded">
-                        📦 {product.bulkMinQty}+ : ₹{Number(Number(product.bulkPrice).toFixed(2))}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isOutOfStock}
-                    className={`h-7 w-7 rounded-lg flex items-center justify-center transition-all shrink-0 ${
-                      isOutOfStock 
-                        ? 'bg-rose-100 text-rose-400 dark:bg-rose-950/40 cursor-not-allowed' 
-                        : 'bg-primary/10 text-primary group-hover:bg-primary group-hover:text-primary-foreground'
-                    }`}
-                    title={isOutOfStock ? 'Out of stock' : 'Add to Bill'}
-                  >
-                    <Plus className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
+              />
             );
           })}
           {filteredProducts.length > visibleProducts.length && (
@@ -4822,7 +4762,7 @@ export default function POS() {
                 (checkoutResult.splitAmounts && Number(checkoutResult.splitAmounts.upi || 0) > 0);
               const upiPayAmount = checkoutResult.splitAmounts && Number(checkoutResult.splitAmounts.upi || 0) > 0
                 ? Number(checkoutResult.splitAmounts.upi)
-                : Number(checkoutResult.total || checkoutResult.totalAmount || 0);
+                : Number(checkoutResult.total || (checkoutResult as any).totalAmount || 0);
 
               const rawUpiId = String((activeShop as any)?.upiId || (activeShop as any)?.settings?.upiId || (shopData as any)?.upiId || '').trim();
               const phoneDigits = String(activeShop?.phone || shopData?.phone || '').replace(/\D/g, '').slice(-10);

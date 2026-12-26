@@ -382,16 +382,26 @@ export const api = {
       invalidateProductsCache();
       return fetchAPI(`/products/${id}`, { method: 'DELETE' });
     },
-    lookupBarcode: (barcode: string) =>
-      fetchAPI(`/products/barcode-lookup/${encodeURIComponent(barcode.trim())}`, {
+    lookupBarcode: (barcode: string, categoryHint = '') =>
+      fetchAPI(
+        `/products/barcode-lookup/${encodeURIComponent(barcode.trim())}${categoryHint ? `?category=${encodeURIComponent(categoryHint)}` : ''}`,
+        {
+          method: 'GET',
+          timeoutMs: 7500
+        }
+      ),
+    externalSearch: (query: string, scope: 'all' | 'food' | 'gym' | 'beauty' | 'household' | 'pet' = 'all') =>
+      fetchAPI(`/products/external-search?q=${encodeURIComponent(query.trim())}&scope=${encodeURIComponent(scope)}`, {
         method: 'GET',
-        timeoutMs: 6500
+        timeoutMs: 8500
       }),
-    externalSearch: (query: string) =>
-      fetchAPI(`/products/external-search?q=${encodeURIComponent(query.trim())}`, {
-        method: 'GET',
-        timeoutMs: 6500
-      }),
+    getSourcesStatus: () => fetchAPI('/products/sources-status', { method: 'GET' }),
+    cacheImage: (imageUrl: string) =>
+      fetchAPI('/products/cache-image', { method: 'POST', body: JSON.stringify({ imageUrl }), timeoutMs: 8000 }),
+    createSqliteBackup: () => fetchAPI('/products/sqlite-backup', { method: 'POST' }),
+    importFromSqlite: (payload: { base64Db?: string; useServerSqlite?: boolean }) =>
+      fetchAPI('/products/import-sqlite', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 20000 }),
+    getHistory: (id: string) => fetchAPI(`/products/${encodeURIComponent(id)}/history`, { method: 'GET' }),
     bulkImport: async (items: any[], mode: 'skip_duplicates' | 'merge_metadata' = 'skip_duplicates') => {
       const res = await fetchAPI('/products/bulk-import', {
         method: 'POST',
@@ -881,6 +891,12 @@ export const api = {
       const q = sp.toString();
       return fetchAPI(`/audit-logs${q ? `?${q}` : ''}`, { method: 'GET' });
     }
+  },
+  categories: {
+    listCategories: () => fetchAPI('/categories', { method: 'GET' }),
+    saveCategory: (data: { id?: string; name: string; subcategories?: string[] }) =>
+      fetchAPI('/categories', { method: 'POST', body: JSON.stringify(data) }),
+    deleteCategory: (id: string) => fetchAPI(`/categories/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
 };
 

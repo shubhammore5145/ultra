@@ -7,14 +7,29 @@ export interface ExternalProductCandidate {
   barcode: string;
   name: string;
   brand: string;
+  manufacturer?: string;
   category: string;
   subcategory: string;
+  description?: string;
   unit: string;
   weight: string;
+  size?: string;
   packaging: string;
   imageUrl: string;
   mrp: number | null;
-  source: 'openfoodfacts' | 'openfoodfacts_cache' | 'fmcg_catalog' | 'local_db';
+  source:
+    | 'openfoodfacts'
+    | 'openbeautyfacts'
+    | 'openproductsfacts'
+    | 'openpetfoodfacts'
+    | 'nih_dsld'
+    | 'gs1_datakart'
+    | 'openfoodfacts_cache'
+    | 'fmcg_catalog'
+    | 'local_db'
+    | string;
+  sourceAttribution?: string;
+  isVerified?: boolean;
 }
 
 export type BarcodeLookupStatus =
@@ -141,6 +156,7 @@ export async function lookupProductByBarcode(
     localProducts?: Product[];
     shopId?: string;
     skipLocalShopCheck?: boolean;
+    categoryHint?: string;
   }
 ): Promise<BarcodeLookupResult> {
   const barcode = validateBarcode(rawBarcode);
@@ -228,7 +244,7 @@ export async function lookupProductByBarcode(
 
   const job = (async (): Promise<BarcodeLookupResult> => {
     try {
-      const apiRes = await api.products.lookupBarcode(barcode);
+      const apiRes = await api.products.lookupBarcode(barcode, options?.categoryHint || '');
       if (apiRes?.found && apiRes?.product) {
         if (apiRes.isExistingInShop) {
           return {
@@ -242,23 +258,39 @@ export async function lookupProductByBarcode(
           };
         }
 
+        const srcId = String(apiRes.source || apiRes.product.source || 'openfoodfacts');
         const candidate: ExternalProductCandidate = {
           barcode: apiRes.product.barcode || barcode,
           name: apiRes.product.name || '',
           brand: apiRes.product.brand || '',
-          category: apiRes.product.category || 'Other',
+          manufacturer: apiRes.product.manufacturer || apiRes.product.brand || '',
+          category: apiRes.product.category || 'Other Retail Products',
           subcategory: apiRes.product.subcategory || '',
+          description: apiRes.product.description || '',
           unit: apiRes.product.unit || 'pcs',
           weight: apiRes.product.weight || '',
+          size: apiRes.product.size || '',
           packaging: apiRes.product.packaging || '',
           imageUrl: apiRes.product.imageUrl || '',
           mrp: apiRes.product.mrp ?? null,
-          source: apiRes.source === 'openfoodfacts_cache' ? 'openfoodfacts_cache' : 'openfoodfacts'
+          source: srcId,
+          sourceAttribution: apiRes.product.sourceAttribution || '',
+          isVerified: Boolean(apiRes.product.isVerified)
         };
+        const sourceLabel =
+          srcId === 'nih_dsld'
+            ? 'NIH DSLD Gym Supplements'
+            : srcId === 'openbeautyfacts'
+            ? 'Open Beauty Facts'
+            : srcId === 'openproductsfacts'
+            ? 'Open Products Facts'
+            : srcId === 'openpetfoodfacts'
+            ? 'Open Pet Food Facts'
+            : 'Open Food Facts';
         const result: BarcodeLookupResult = {
           status: 'found_external',
           product: candidate,
-          message: `Fetched from Open Food Facts: ${candidate.name}`
+          message: `Fetched from ${sourceLabel}: ${candidate.name}`
         };
         memCache.set(barcode, { expiresAt: Date.now() + 1000 * 60 * 60, result });
         idbSet(idbKey, { cachedAt: Date.now(), result }).catch(() => {});
@@ -266,7 +298,7 @@ export async function lookupProductByBarcode(
       }
       return {
         status: 'not_found',
-        message: 'Product not found in Open Food Facts. You can add it manually.'
+        message: 'Product not found across external databases. You can add it manually.'
       };
     } catch (err: any) {
       const msg = String(err?.message || '');
@@ -337,16 +369,21 @@ export async function lookupProductByBarcode(
   return job;
 }
 
+export type CatalogSearchScope = 'all' | 'food' | 'gym' | 'beauty' | 'household' | 'pet';
+
 /**
- * Searches Indian FMCG offline catalog + Open Food Facts by keyword/barcode.
+ * Searches local shop inventory + offline FMCG catalog + multi-source online DBs
+ * (Open Food Facts, NIH DSLD Gym Supplements, Open Beauty Facts, Open Products Facts, Open Pet Food Facts).
  */
 export async function searchProductDatabaseCatalog(
   query: string,
-  localProducts: Product[] = []
+  localProducts: Product[] = [],
+  scope: CatalogSearchScope = 'all'
 ): Promise<{
   localMatches: Product[];
   fmcgMatches: ExternalProductCandidate[];
   offMatches: ExternalProductCandidate[];
+  sourcesQueried?: string[];
   warning?: string;
 }> {
   const q = query.trim();
@@ -360,8 +397,10 @@ export async function searchProductDatabaseCatalog(
       (p) =>
         (p.name || '').toLowerCase().includes(lower) ||
         (p.brand || '').toLowerCase().includes(lower) ||
+        (p.manufacturer || '').toLowerCase().includes(lower) ||
         (p.category || '').toLowerCase().includes(lower) ||
         (p.subcategory || '').toLowerCase().includes(lower) ||
+        (p.sku || '').toLowerCase().includes(lower) ||
         (p.barcode || '').toLowerCase().includes(lower)
     )
     .slice(0, 12);
@@ -379,12 +418,13 @@ export async function searchProductDatabaseCatalog(
     };
   }
 
-  // If input looks like a barcode, run exact v2 lookup first
+  // If input looks like a barcode, run unified barcode lookup first
   const asBarcode = validateBarcode(q);
   if (asBarcode && /^\d{6,20}$/.test(asBarcode)) {
     const res = await lookupProductByBarcode(asBarcode, {
       localProducts,
-      skipLocalShopCheck: true
+      skipLocalShopCheck: true,
+      categoryHint: scope === 'gym' ? 'Gym & Fitness' : ''
     });
     return {
       localMatches,
@@ -395,12 +435,13 @@ export async function searchProductDatabaseCatalog(
   }
 
   try {
-    const ext = await api.products.externalSearch(q);
+    const ext = await api.products.externalSearch(q, scope);
     const items: ExternalProductCandidate[] = Array.isArray(ext?.items) ? ext.items : [];
     return {
       localMatches,
       fmcgMatches,
       offMatches: items,
+      sourcesQueried: Array.isArray(ext?.sourcesQueried) ? ext.sourcesQueried : undefined,
       warning: ext?.error
     };
   } catch (err: any) {
@@ -408,7 +449,7 @@ export async function searchProductDatabaseCatalog(
       localMatches,
       fmcgMatches,
       offMatches: [],
-      warning: err?.message || 'External database unavailable right now.'
+      warning: err?.message || 'External databases unavailable right now.'
     };
   }
 }

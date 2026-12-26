@@ -45,17 +45,24 @@ export interface Product {
   category: string;
   subcategory?: string;
   brand: string;
+  manufacturer?: string;
+  description?: string;
   unit: string;
   weight?: string;
   packaging?: string;
+  size?: string;
   source?: string;
+  sourceAttribution?: string;
+  isVerified?: boolean;
   purchasePrice: number;
   sellingPrice: number;
   wholesalePrice?: number;
   bulkMinQty?: number;
   bulkPrice?: number;
   mrp: number;
+  discount?: number;
   gst: number;
+  hsnCode?: string;
   stock: number;
   minStock: number;
   maxStock?: number;
@@ -65,11 +72,45 @@ export interface Product {
   barcode: string;
   shortCode?: string;
   isLoose?: boolean | number;
+  supplierId?: string;
+  supplierName?: string;
+  batchNumber?: string;
+  mfgDate?: string;
   expiryDate?: string;
+  status?: 'active' | 'inactive' | 'discontinued';
   imageUrl?: string;
   variants?: ProductVariant[];
   isDeleted?: number | boolean;
   deletedAt?: string;
+  updatedAt?: string;
+  createdAt: string;
+}
+
+export interface ProductCategoryMaster {
+  id: string;
+  name: string;
+  subcategories: string[];
+  isCustom?: boolean;
+  createdAt?: string;
+}
+
+export interface ProductBatchRecord {
+  id: string;
+  productId: string;
+  batchNumber: string;
+  mfgDate?: string;
+  expiryDate?: string;
+  qty: number;
+  purchasePrice?: number;
+  createdAt: string;
+}
+
+export interface ProductHistoryEntry {
+  id: string;
+  productId: string;
+  action: string;
+  source?: string;
+  summary: string;
   createdAt: string;
 }
 

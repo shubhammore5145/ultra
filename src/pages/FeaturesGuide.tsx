@@ -205,23 +205,23 @@ const FEATURES: GuideFeature[] = [
     routeLabel: { en: 'Open Products', mr: 'प्रॉडक्ट्स उघडा' },
     badge: { en: 'Smart', mr: 'स्मार्ट' },
     title: {
-      en: 'Auto Barcode Lookup (Open Food Facts + FMCG DB)',
-      mr: 'ऑटो बारकोड सर्च (Open Food Facts डेटाबेस)'
+      en: 'Universal Multi-Source Lookup (Food + Gym DSLD + Beauty + Household + Pet)',
+      mr: 'मल्टी-सोर्स ऑटो बारकोड सर्च (किराणा + जिम सप्लिमेंट्स + कॉस्मेटिक्स + इलेक्ट्रॉनिक्स + पेट)'
     },
     summary: {
-      en: 'Scan or search barcodes to auto-fetch Product Name, Brand, Category, Weight, and Photo without manual typing.',
-      mr: 'नवीन मालाचा बारकोड स्कॅन किंवा सर्च करताच नाव, ब्रँड, वजन आणि फोटो आपोआप भरले जातात.'
+      en: 'Auto-fetch Product Name, Brand, Manufacturer, Category (12 Retail Groups), Subcategory, Weight, and Images across 5 verified APIs including NIH DSLD Gym Supplements.',
+      mr: 'बारकोड स्कॅन किंवा सर्च करताच Food, Gym Supplements (NIH DSLD), Beauty, Household व Pet डेटाबेसमधून नाव, ब्रँड, कंपनी, १२ कॅटेगरी व फोटो आपोआप येतात.'
     },
     steps: {
       en: [
-        'Click "Search Product DB" in POS or Products, or open Add Product (/products/new) and enter/scan a barcode.',
-        'The app checks your local shop DB first. If not found, it fetches details from Open Food Facts / Indian FMCG catalog and caches results.',
-        'Review or edit Purchase Price, Selling Price, MRP, and Stock before saving — external data never overwrites your existing prices or stock.'
+        'Click "Search Product DB" in POS or Products, choose a scope (e.g. All Sources or Gym & Supplements DSLD), or scan any barcode in POS / Add Product.',
+        'The app checks Local Shop Inventory first, then Offline Indian FMCG + external APIs (Open Food/Beauty/Products/Pet Facts & NIH DSLD).',
+        'Use the Product Master Dashboard filter pills in Products (Imported / Manual / No Barcode / No Image / Duplicates / Low Stock / Expiring) and local SQLite backup anytime.'
       ],
       mr: [
-        'POS किंवा Products पेजवरील "Search Product DB" वर क्लिक करा किंवा Add Product मध्ये बारकोड स्कॅन करा.',
-        'सिस्टिम आधी तुमच्या दुकानातील माल तपासते; नसल्यास Open Food Facts वरून नाव, ब्रँड, वजन व फोटो आपोआप आणते.',
-        'खरेदी दर, विक्री दर, MRP आणि स्टॉक तपासून Save करा — तुमचे आधीचे दर किंवा स्टॉक कधीही बदलले जात नाहीत.'
+        'POS किंवा Products मधील "Search Product DB" वर क्लिक करून विभाग निवडा (उदा. Gym & Supplements किंवा All Sources) किंवा बारकोड स्कॅन करा.',
+        'सिस्टिम आधी दुकानातील डेटाबेस तपासते आणि नंतर Open Food/Beauty/Products/Pet Facts व NIH DSLD जिम सप्लिमेंट API वरून माहिती आणते.',
+        'Products मधील डॅशबोर्ड फिल्टर्सवरून Imported, No Barcode, No Image, Low Stock किंवा Expiring माल एका क्लिकवर पहा व SQLite बॅकअप घ्या.'
       ]
     }
   },
@@ -231,21 +231,21 @@ const FEATURES: GuideFeature[] = [
     route: '/products',
     routeLabel: { en: 'Open Products', mr: 'प्रॉडक्ट्स उघडा' },
     title: {
-      en: 'Bulk CSV/Excel Import & Duplicate Barcode Merger',
-      mr: 'बल्क CSV/Excel इम्पोर्ट व डुप्लिकेट बारकोड मर्जर'
+      en: 'Bulk CSV/Excel/JSON/SQLite Import, Retry Report & Duplicate Merger',
+      mr: 'बल्क CSV/Excel/JSON/SQLite इम्पोर्ट, रिपोर्ट व डुप्लिकेट बारकोड मर्जर'
     },
     summary: {
-      en: 'Upload hundreds or thousands of products via Excel/CSV and merge accidental duplicate barcode entries safely.',
-      mr: 'CSV किंवा Excel फाईलद्वारे हजारो प्रॉडक्ट्स एकदम अपलोड करा आणि एकाच बारकोडचे दोन प्रॉडक्ट एकत्र करा.'
+      en: 'Upload products via CSV, Excel (.xlsx), JSON, or local SQLite (.db), retry failed rows, export audit reports, and merge duplicates safely.',
+      mr: 'CSV, Excel, JSON किंवा SQLite (.db) फाईलमधून हजारो प्रॉडक्ट्स अपलोड करा, अयशस्वी ओळी पुन्हा ट्राय करा व रिपोर्ट डाउनलोड करा.'
     },
     steps: {
       en: [
-        'Go to Products -> Import Products. Download the Sample Template, fill your items, preview rows, and import in batches.',
-        'If the same barcode ever exists on multiple products, click the amber "Merge Duplicates" banner in Products to combine stock into one clean record.'
+        'Go to Products -> Import Products. Download Sample CSV/Excel/JSON or load local SQLite (kirana.db), preview & validate rows, then import in batches.',
+        'Download the import summary report or click Retry Failed if any network error occurred; click Merge Duplicates if identical barcodes exist.'
       ],
       mr: [
-        'Products मधील "Import Products" वर क्लिक करा. Sample Template डाउनलोड करून माल भरा, Preview तपासा आणि बॅचमध्ये Import करा.',
-        'एकाच बारकोडचे दोन प्रॉडक्ट बनले असल्यास Products पेजवर पिवळ्या "Merge Duplicates" बटणावरून स्टॉक एकत्र करून डुप्लिकेट काढून टाका.'
+        'Products मधील "Import Products" उघडून Sample CSV/Excel/JSON डाउनलोड करा किंवा kirana.db लोड करून बॅचमध्ये Import करा.',
+        'इम्पोर्टनंतर Download Report घ्या, चूक असल्यास Retry Failed दाबा आणि डुप्लिकेट बारकोड Merge Duplicates ने एकत्र करा.'
       ]
     }
   },

@@ -39,6 +39,10 @@ import { searchFMCGCatalog, findFMCGByBarcode } from '../lib/fmcgCatalog';
 import type { FMCGTemplate } from '../lib/fmcgCatalog';
 import { getShopJson, setShopJson, resolveShopGstEnabled } from '../lib/shopStorage';
 import {
+  ALL_DEFAULT_CATEGORIES,
+  getSubcategoriesForCategory
+} from '../lib/productCategories';
+import {
   lookupProductByBarcode,
   type ExternalProductCandidate
 } from '../lib/externalProductLookup';
@@ -60,24 +64,7 @@ export default function ProductForm() {
   const [error, setError] = useState('');
   const [showScanner, setShowScanner] = useState(false);
   
-  // Standard & Custom Categories Management State
-  const DEFAULT_CATEGORIES = [
-    'Dairy',
-    'Snacks',
-    'Beverages',
-    'Grains & Pulses',
-    'Spices',
-    'Personal Care',
-    'Home Care',
-    'Bakery',
-    'Frozen Food',
-    'Edible Oils & Ghee',
-    'Dry Fruits & Nuts',
-    'Pooja & Agarbatti',
-    'Baby Care',
-    'Stationery',
-    'Other'
-  ];
+  const DEFAULT_CATEGORIES = ALL_DEFAULT_CATEGORIES;
 
   const [customCategories, setCustomCategories] = useState<string[]>(() => {
     const saved = getShopJson<string[]>('martgpt_custom_categories', [], shopData?.shopId);
@@ -102,21 +89,32 @@ export default function ProductForm() {
     category: '',
     subcategory: '',
     brand: '',
+    manufacturer: '',
+    description: '',
     unit: 'pcs',
     weight: '',
+    size: '',
     packaging: '',
     source: 'manual',
+    sourceAttribution: '',
+    isVerified: false,
     purchasePrice: '',
     sellingPrice: '',
     mrp: '',
+    discount: '0',
     gst: '0',
+    hsnCode: '',
     stock: '',
     minStock: '5',
     sku: '',
     barcode: '',
     shortCode: '',
     isLoose: false,
+    supplierName: '',
+    batchNumber: '',
+    mfgDate: '',
     expiryDate: '',
+    status: 'active',
     imageUrl: '',
     wholesalePrice: '',
     bulkMinQty: '',
@@ -131,6 +129,8 @@ export default function ProductForm() {
   const [lookupMessage, setLookupMessage] = useState('');
   const [duplicateProductMatch, setDuplicateProductMatch] = useState<Product | null>(null);
   const [showDbSearchModal, setShowDbSearchModal] = useState(false);
+  const [productHistory, setProductHistory] = useState<any[]>([]);
+  const [cachingImage, setCachingImage] = useState(false);
 
   const barcodeRef = useRef<SVGSVGElement>(null);
   const [packTotalStr, setPackTotalStr] = useState('');
@@ -158,21 +158,32 @@ export default function ProductForm() {
               category: data.category || '',
               subcategory: data.subcategory || '',
               brand: data.brand || '',
+              manufacturer: data.manufacturer || '',
+              description: data.description || '',
               unit: data.unit || 'pcs',
               weight: data.weight || '',
+              size: data.size || '',
               packaging: data.packaging || '',
               source: data.source || 'manual',
+              sourceAttribution: data.sourceAttribution || '',
+              isVerified: Boolean(data.isVerified),
               purchasePrice: data.purchasePrice?.toString() || '',
               sellingPrice: data.sellingPrice?.toString() || '',
               mrp: data.mrp?.toString() || '',
+              discount: data.discount?.toString() || '0',
               gst: data.gst?.toString() || '0',
+              hsnCode: data.hsnCode || '',
               stock: data.stock?.toString() || '',
               minStock: data.minStock?.toString() || '5',
               sku: data.sku || '',
               barcode: data.barcode || '',
               shortCode: data.shortCode || '',
               isLoose: Boolean(data.isLoose) || (!data.barcode && !!data.shortCode),
+              supplierName: data.supplierName || '',
+              batchNumber: data.batchNumber || '',
+              mfgDate: data.mfgDate || '',
               expiryDate: data.expiryDate || '',
+              status: data.status || 'active',
               imageUrl: data.imageUrl || '',
               wholesalePrice: data.wholesalePrice?.toString() || '',
               bulkMinQty: data.bulkMinQty?.toString() || '',
@@ -181,6 +192,9 @@ export default function ProductForm() {
               reorderQty: data.reorderQty?.toString() || '',
               maxStock: data.maxStock?.toString() || ''
             });
+            api.products.getHistory(id).then((res) => {
+              if (Array.isArray(res?.history)) setProductHistory(res.history);
+            }).catch(() => {});
             if (Number(data.bulkMinQty) > 0 && Number(data.bulkPrice) > 0) {
               setPackTotalStr(String(Math.round(Number(data.bulkMinQty) * Number(data.bulkPrice) * 100) / 100));
             } else {
@@ -231,14 +245,19 @@ export default function ProductForm() {
       barcode: cand.barcode || prev.barcode,
       name: cand.name || prev.name,
       brand: cand.brand || prev.brand,
+      manufacturer: cand.manufacturer || cand.brand || prev.manufacturer,
       category: cand.category || prev.category,
       subcategory: cand.subcategory || prev.subcategory,
+      description: cand.description || prev.description,
       unit: cand.unit || prev.unit,
       weight: cand.weight || prev.weight,
+      size: cand.size || prev.size,
       packaging: cand.packaging || prev.packaging,
       imageUrl: cand.imageUrl || prev.imageUrl,
       mrp: !prev.mrp && cand.mrp ? String(cand.mrp) : prev.mrp,
-      source: cand.source || 'openfoodfacts'
+      source: cand.source || 'openfoodfacts',
+      sourceAttribution: cand.sourceAttribution || '',
+      isVerified: Boolean(cand.isVerified)
     }));
   };
 
@@ -247,13 +266,14 @@ export default function ProductForm() {
     if (!targetCode) return;
 
     setLookupStatus('loading');
-    setLookupMessage('Checking local database & Open Food Facts...');
+    setLookupMessage('Checking Local DB, Open Food/Beauty/Products/Pet & NIH DSLD Gym DB...');
     setDuplicateProductMatch(null);
 
     const res = await lookupProductByBarcode(targetCode, {
       localProducts: existingShopProducts,
       shopId: shopData?.shopId,
-      skipLocalShopCheck: false
+      skipLocalShopCheck: false,
+      categoryHint: formData.category
     });
 
     if (res.status === 'found_local' && res.existingProduct) {
@@ -319,6 +339,7 @@ export default function ProductForm() {
       const updated = Array.from(new Set([...customCategories, targetName]));
       setCustomCategories(updated);
       setShopJson('martgpt_custom_categories', updated, shopData?.shopId);
+      api.categories.saveCategory({ name: targetName }).catch(() => {});
     }
 
     setFormData(prev => ({ ...prev, category: matchedName }));
@@ -650,21 +671,32 @@ export default function ProductForm() {
         category: formData.category,
         subcategory: formData.subcategory.trim(),
         brand: formData.brand,
+        manufacturer: formData.manufacturer.trim(),
+        description: formData.description.trim(),
         unit: formData.unit,
         weight: formData.weight.trim(),
+        size: formData.size.trim(),
         packaging: formData.packaging.trim(),
         source: formData.source || 'manual',
+        sourceAttribution: formData.sourceAttribution || '',
+        isVerified: Boolean(formData.isVerified),
         purchasePrice: parseFloat(formData.purchasePrice) || 0,
         sellingPrice: parseFloat(formData.sellingPrice) || 0,
         mrp: parseFloat(formData.mrp) || 0,
+        discount: parseFloat(formData.discount) || 0,
         gst: isGstEnabled ? (parseFloat(formData.gst) || 0) : 0,
+        hsnCode: formData.hsnCode.trim(),
         stock: parseFloat(formData.stock) || 0,
         minStock: parseFloat(formData.minStock) || 0,
         sku: formData.sku,
         barcode: finalBarcode,
         shortCode: formData.shortCode?.trim() || null,
         isLoose: formData.isLoose ? 1 : 0,
+        supplierName: formData.supplierName.trim() || null,
+        batchNumber: formData.batchNumber.trim() || null,
+        mfgDate: formData.mfgDate || null,
         expiryDate: formData.expiryDate || null,
+        status: formData.status || 'active',
         imageUrl: formData.imageUrl || null,
         wholesalePrice: formData.wholesalePrice ? parseFloat(formData.wholesalePrice) : null,
         bulkMinQty: formData.bulkMinQty ? parseFloat(formData.bulkMinQty) : null,
@@ -935,27 +967,48 @@ export default function ProductForm() {
                 </select>
               </div>
 
-              {/* Brand */}
+              {/* Brand & Manufacturer */}
               <div className="space-y-2">
                 <Label htmlFor="brand" className="text-xs font-bold">Brand</Label>
-                <Input id="brand" value={formData.brand} onChange={handleChange} placeholder="e.g. Amul, Parle, Tata" />
+                <Input id="brand" value={formData.brand} onChange={handleChange} placeholder="e.g. Amul, Optimum Nutrition, Dettol" />
               </div>
 
-              {/* Subcategory */}
+              <div className="space-y-2">
+                <Label htmlFor="manufacturer" className="text-xs font-bold">Manufacturer</Label>
+                <Input id="manufacturer" value={formData.manufacturer} onChange={handleChange} placeholder="e.g. Glanbia, ITC, HUL" />
+              </div>
+
+              {/* Subcategory with category-matched suggestions */}
               <div className="space-y-2">
                 <Label htmlFor="subcategory" className="text-xs font-bold">Subcategory</Label>
-                <Input id="subcategory" value={formData.subcategory} onChange={handleChange} placeholder="e.g. Biscuits, Toned Milk, Chips" />
+                <Input
+                  id="subcategory"
+                  list="subcategory-options"
+                  value={formData.subcategory}
+                  onChange={handleChange}
+                  placeholder="e.g. Whey Protein, Shampoo, Biscuits"
+                />
+                <datalist id="subcategory-options">
+                  {getSubcategoriesForCategory(formData.category).map((sub) => (
+                    <option key={sub} value={sub} />
+                  ))}
+                </datalist>
               </div>
 
-              {/* Weight & Packaging Info */}
+              {/* Weight, Size & Packaging Info */}
               <div className="space-y-2">
                 <Label htmlFor="weight" className="text-xs font-bold">Net Weight / Quantity</Label>
-                <Input id="weight" value={formData.weight} onChange={handleChange} placeholder="e.g. 250 g, 1 kg, 500 ml" />
+                <Input id="weight" value={formData.weight} onChange={handleChange} placeholder="e.g. 250 g, 1 kg, 2 lb" />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="size" className="text-xs font-bold">Product Size / Variant</Label>
+                <Input id="size" value={formData.size} onChange={handleChange} placeholder="e.g. Large, 60 Servings, XXL" />
               </div>
 
               <div className="space-y-2">
                 <Label htmlFor="packaging" className="text-xs font-bold">Packaging Information</Label>
-                <Input id="packaging" value={formData.packaging} onChange={handleChange} placeholder="e.g. Plastic packet, Tetra Pak, Bottle" />
+                <Input id="packaging" value={formData.packaging} onChange={handleChange} placeholder="e.g. Jar, Pouch, Box, Tetra Pak" />
               </div>
 
               {/* Unit */}
@@ -1484,6 +1537,83 @@ export default function ProductForm() {
                 <p className="text-[11px] text-muted-foreground">Prevents overstocking dead capital</p>
               </div>
             </div>
+
+            {/* Extended Universal Product Master Fields (Tax/HSN, Batch, Supplier, Status, Description) */}
+            <div className="grid gap-4 md:grid-cols-4 pt-3 border-t">
+              <div className="space-y-1.5">
+                <Label htmlFor="hsnCode" className="text-xs font-bold">HSN Code</Label>
+                <Input id="hsnCode" value={formData.hsnCode} onChange={handleChange} placeholder="e.g. 2106, 1905" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="discount" className="text-xs font-bold">Extra Discount (%)</Label>
+                <Input id="discount" type="number" step="0.1" value={formData.discount} onChange={handleChange} placeholder="0" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="supplierName" className="text-xs font-bold">Supplier / Distributor</Label>
+                <Input id="supplierName" value={formData.supplierName} onChange={handleChange} placeholder="e.g. Balaji Agency" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="status" className="text-xs font-bold">Product Status</Label>
+                <select
+                  id="status"
+                  value={formData.status}
+                  onChange={handleChange}
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="active">Active (In Catalog)</option>
+                  <option value="inactive">Inactive (Hidden in POS)</option>
+                  <option value="discontinued">Discontinued</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="batchNumber" className="text-xs font-bold">Batch / Lot Number</Label>
+                <Input id="batchNumber" value={formData.batchNumber} onChange={handleChange} placeholder="e.g. B-2026-A" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="mfgDate" className="text-xs font-bold">Manufacturing Date</Label>
+                <Input id="mfgDate" type="date" value={formData.mfgDate} onChange={handleChange} />
+              </div>
+              <div className="space-y-1.5 md:col-span-2">
+                <Label htmlFor="description" className="text-xs font-bold">Product Description / Notes</Label>
+                <Input id="description" value={formData.description} onChange={handleChange} placeholder="Ingredients, flavor, specifications, warranty..." />
+              </div>
+            </div>
+
+            {formData.source && formData.source !== 'manual' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-muted/40 border text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-foreground">Data Source: {formData.source}</span>
+                  {formData.sourceAttribution && (
+                    <span className="text-muted-foreground">({formData.sourceAttribution})</span>
+                  )}
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${formData.isVerified ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+                    {formData.isVerified ? 'Verified Source' : 'Unverified / Community'}
+                  </span>
+                </div>
+                {formData.imageUrl && formData.imageUrl.startsWith('https://') && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={cachingImage}
+                    onClick={async () => {
+                      setCachingImage(true);
+                      try {
+                        const cached = await api.products.cacheImage(formData.imageUrl);
+                        if (cached?.localUrl) {
+                          setFormData(prev => ({ ...prev, imageUrl: cached.localUrl }));
+                        }
+                      } catch {} finally {
+                        setCachingImage(false);
+                      }
+                    }}
+                    className="h-7 text-[11px] font-bold"
+                  >
+                    {cachingImage ? 'Caching...' : 'Save Image Locally'}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Section 5: Barcode & Thermal Sticker Printer */}
@@ -1659,6 +1789,25 @@ export default function ProductForm() {
             </div>
           </div>
         </div>
+
+        {/* Product Edit History (when editing) */}
+        {isEditing && productHistory.length > 0 && (
+          <div className="rounded-2xl border bg-card p-4 space-y-2">
+            <h3 className="text-xs font-black uppercase tracking-wider text-muted-foreground">
+              Recent Product Change History ({productHistory.length})
+            </h3>
+            <div className="divide-y divide-border max-h-36 overflow-y-auto text-xs">
+              {productHistory.slice(0, 10).map((h) => (
+                <div key={h.id} className="py-1.5 flex items-center justify-between gap-2">
+                  <span className="text-foreground">{h.summary}</span>
+                  <span className="text-[11px] font-mono text-muted-foreground shrink-0">
+                    {new Date(h.createdAt).toLocaleDateString('en-IN')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Form Action Buttons */}
         <div className="flex items-center justify-between border-t pt-6">

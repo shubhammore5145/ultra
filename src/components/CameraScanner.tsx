@@ -107,7 +107,10 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
       BarcodeFormat.QR_CODE,
       BarcodeFormat.UPC_A,
       BarcodeFormat.UPC_E,
-      BarcodeFormat.CODE_39
+      BarcodeFormat.CODE_39,
+      BarcodeFormat.ITF,
+      BarcodeFormat.CODABAR,
+      BarcodeFormat.RSS_14
     ]);
     hints.set(DecodeHintType.TRY_HARDER, true);
     return new BrowserMultiFormatReader(hints);

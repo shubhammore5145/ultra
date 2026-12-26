@@ -28,9 +28,16 @@ import {
   Package,
   Layers,
   Printer,
-  Globe
+  Globe,
+  Database,
+  ShieldAlert,
+  Clock,
+  LayoutGrid,
+  Table2
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { ALL_DEFAULT_CATEGORIES } from '../lib/productCategories';
+import { QuickCommerceProductCard } from '../components/products/QuickCommerceProductCard';
 import { useAuth } from '../contexts/AuthContext';
 import type { Product } from '../types';
 import { CameraScanner } from '../components/CameraScanner';
@@ -144,8 +151,62 @@ export default function Products() {
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
   const [showDbSearchModal, setShowDbSearchModal] = useState(false);
   const [showDuplicateMergeModal, setShowDuplicateMergeModal] = useState(false);
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [showSourcesModal, setShowSourcesModal] = useState(false);
+  const [sourcesStatusData, setSourcesStatusData] = useState<any>(null);
+  const [sqliteBackupMsg, setSqliteBackupMsg] = useState('');
+  const [masterFilter, setMasterFilter] = useState<'all' | 'imported' | 'manual' | 'no_barcode' | 'no_image' | 'duplicates' | 'low_stock' | 'expiring'>('all');
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
+    const saved = getShopJson<string[]>('products_recent_searches', [], shopData?.shopId);
+    return Array.isArray(saved) ? saved : [];
+  });
 
   const duplicateBarcodeGroups = useMemo(() => findDuplicateBarcodeGroups(products), [products]);
+  const duplicateProductIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const grp of duplicateBarcodeGroups) {
+      for (const item of grp.items) set.add(item.id);
+    }
+    return set;
+  }, [duplicateBarcodeGroups]);
+
+  const masterStats = useMemo(() => {
+    const now = Date.now();
+    const in30Days = now + 30 * 24 * 60 * 60 * 1000;
+    let imported = 0;
+    let manual = 0;
+    let noBarcode = 0;
+    let noImage = 0;
+    let lowStock = 0;
+    let expiring = 0;
+    const brandsSet = new Set<string>();
+
+    for (const p of products) {
+      const src = String(p.source || 'manual').trim().toLowerCase();
+      if (src && src !== 'manual') imported++;
+      else manual++;
+
+      if (!p.barcode || !String(p.barcode).trim()) noBarcode++;
+      if (!p.imageUrl || !String(p.imageUrl).trim()) noImage++;
+      if (!p.isLoose && Number(p.stock || 0) <= Number(p.minStock || 5)) lowStock++;
+      if (p.expiryDate) {
+        const expTs = new Date(p.expiryDate).getTime();
+        if (!isNaN(expTs) && expTs <= in30Days) expiring++;
+      }
+      if (p.brand && p.brand.trim()) brandsSet.add(p.brand.trim());
+    }
+
+    return {
+      imported,
+      manual,
+      noBarcode,
+      noImage,
+      duplicates: duplicateProductIdSet.size,
+      lowStock,
+      expiring,
+      brandsCount: brandsSet.size
+    };
+  }, [products, duplicateProductIdSet]);
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
@@ -194,9 +255,9 @@ export default function Products() {
     fetchProducts();
   }, [shopData?.shopId]);
 
-  // Extract unique categories (combining products + custom categories)
+  // Extract unique categories (combining defaults + DB + products + custom categories)
   const categories = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(ALL_DEFAULT_CATEGORIES);
     customCategories.forEach(c => set.add(c));
     if (Array.isArray(products)) {
       products.forEach(p => {
@@ -247,6 +308,7 @@ export default function Products() {
     const updated = Array.from(new Set([...customCategories, targetName]));
     setCustomCategories(updated);
     setShopJson('martgpt_custom_categories', updated, shopData?.shopId);
+    api.categories.saveCategory({ name: targetName }).catch(() => {});
 
     setSelectedCategory(targetName);
     setCategorySuccessMsg(`Category "${targetName}" created & filter applied!`);
@@ -270,12 +332,45 @@ export default function Products() {
     if (!Array.isArray(products)) return [];
     const term = searchTerm.trim().toLowerCase();
     const words = term.split(/\s+/).filter(Boolean);
+    const nowPlus30 = Date.now() + 30 * 24 * 60 * 60 * 1000;
+
+    // Simple typo-tolerant subsequence check (e.g. "prten" matches "protein")
+    const fuzzySubsequence = (needle: string, haystack: string) => {
+      if (needle.length < 3) return false;
+      let hi = 0;
+      let matched = 0;
+      for (let ni = 0; ni < needle.length; ni++) {
+        const ch = needle[ni];
+        while (hi < haystack.length && haystack[hi] !== ch) hi++;
+        if (hi < haystack.length) {
+          matched++;
+          hi++;
+        }
+      }
+      return matched === needle.length && haystack.length - needle.length <= 16;
+    };
 
     return products.filter(p => {
+      if (masterFilter !== 'all') {
+        const src = String(p.source || 'manual').trim().toLowerCase();
+        if (masterFilter === 'imported' && src === 'manual') return false;
+        if (masterFilter === 'manual' && src !== 'manual') return false;
+        if (masterFilter === 'no_barcode' && (p.barcode || '').trim()) return false;
+        if (masterFilter === 'no_image' && (p.imageUrl || '').trim()) return false;
+        if (masterFilter === 'duplicates' && !duplicateProductIdSet.has(p.id)) return false;
+        if (masterFilter === 'low_stock' && (Boolean(p.isLoose) || Number(p.stock || 0) > Number(p.minStock || 5))) return false;
+        if (masterFilter === 'expiring') {
+          if (!p.expiryDate) return false;
+          const ts = new Date(p.expiryDate).getTime();
+          if (isNaN(ts) || ts > nowPlus30) return false;
+        }
+      }
+
       let matchesSearch = true;
       if (term) {
         const pName = (p.name || '').toLowerCase();
         const pBrand = (p.brand || '').toLowerCase();
+        const pMfg = (p.manufacturer || '').toLowerCase();
         const pCategory = (p.category || '').toLowerCase();
         const pSubcategory = (p.subcategory || '').toLowerCase();
         const pPackaging = (p.packaging || '').toLowerCase();
@@ -283,13 +378,19 @@ export default function Products() {
         const pSku = (p.sku || '').toLowerCase();
         const pShortCode = ((p as any).shortCode ? String((p as any).shortCode) : '').toLowerCase();
 
-        if (pShortCode === term || pBarcode === term) {
+        if (pShortCode === term || pBarcode === term || pSku === term) {
           matchesSearch = true;
         } else if (pBrand && (pBrand === term || pBrand.includes(term))) {
           matchesSearch = true;
         } else {
-          const combined = `${pName} ${pBrand} ${pCategory} ${pSubcategory} ${pPackaging} ${pBarcode} ${pSku} ${pShortCode}`;
-          matchesSearch = words.every(w => combined.includes(w));
+          const combined = `${pName} ${pBrand} ${pMfg} ${pCategory} ${pSubcategory} ${pPackaging} ${pBarcode} ${pSku} ${pShortCode}`;
+          const exactWordsOk = words.every(w => combined.includes(w));
+          if (exactWordsOk) {
+            matchesSearch = true;
+          } else {
+            const nameWords = pName.split(/\s+/);
+            matchesSearch = words.every(w => combined.includes(w) || nameWords.some(nw => fuzzySubsequence(w, nw)));
+          }
         }
       }
       
@@ -300,7 +401,7 @@ export default function Products() {
           : p.category === selectedCategory);
       return matchesSearch && matchesCategory;
     });
-  }, [products, searchTerm, selectedCategory]);
+  }, [products, searchTerm, selectedCategory, masterFilter, duplicateProductIdSet]);
 
   // Pagination slicing
   const totalPages = Math.ceil(filteredProducts.length / itemsPerPage) || 1;
@@ -457,6 +558,22 @@ export default function Products() {
                   <Layers className="mr-1.5 h-4 w-4" /> Merge Duplicates ({duplicateBarcodeGroups.length})
                 </Button>
               )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={async () => {
+                  setShowSourcesModal(true);
+                  setSqliteBackupMsg('');
+                  try {
+                    const s = await api.products.getSourcesStatus();
+                    setSourcesStatusData(s);
+                  } catch {}
+                }}
+                className="text-slate-700 border-slate-300 bg-slate-50 hover:bg-slate-100 dark:text-slate-200 dark:border-slate-700 dark:bg-slate-900 font-semibold"
+                title="View external API sources, Gym DSLD status & Local SQLite backup"
+              >
+                <Database className="mr-1.5 h-4 w-4" /> Sources &amp; SQLite
+              </Button>
               <Button 
                 variant="outline" 
                 size="sm" 
@@ -464,6 +581,22 @@ export default function Products() {
                 className="text-emerald-600 border-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
               >
                 <Download className="mr-1.5 h-4 w-4" /> Export CSV
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const blob = new Blob([JSON.stringify(filteredProducts, null, 2)], { type: 'application/json;charset=utf-8;' });
+                  const a = document.createElement('a');
+                  a.href = URL.createObjectURL(blob);
+                  a.download = `products_${new Date().toISOString().split('T')[0]}.json`;
+                  document.body.appendChild(a);
+                  a.click();
+                  document.body.removeChild(a);
+                }}
+                className="text-teal-700 border-teal-200 hover:bg-teal-50 dark:text-teal-300 dark:border-teal-800"
+              >
+                <Download className="mr-1.5 h-4 w-4" /> JSON
               </Button>
               <Button
                 variant="outline"
@@ -528,7 +661,7 @@ export default function Products() {
               </div>
             </div>
 
-            {(selectedCategory !== 'all' || searchTerm.trim()) && (
+            {(selectedCategory !== 'all' || searchTerm.trim() || masterFilter !== 'all') && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
                 <div>
                   <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground leading-none">
@@ -540,6 +673,36 @@ export default function Products() {
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Clickable Product Master Health & Segment Filters */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {([
+              { id: 'all', label: `All (${products.length})` },
+              { id: 'imported', label: `Imported (${masterStats.imported})` },
+              { id: 'manual', label: `Manual (${masterStats.manual})` },
+              { id: 'no_barcode', label: `No Barcode (${masterStats.noBarcode})` },
+              { id: 'no_image', label: `No Image (${masterStats.noImage})` },
+              { id: 'duplicates', label: `Duplicate Barcodes (${masterStats.duplicates})` },
+              { id: 'low_stock', label: `Low Stock (${masterStats.lowStock})` },
+              { id: 'expiring', label: `Expiring 30d (${masterStats.expiring})` }
+            ] as const).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => {
+                  setMasterFilter(masterFilter === pill.id ? 'all' : pill.id);
+                  setCurrentPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                  masterFilter === pill.id
+                    ? 'bg-indigo-600 text-white border-indigo-700'
+                    : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
           </div>
 
           {categoryStats.sortedCategories.length > 12 && (
@@ -647,17 +810,27 @@ export default function Products() {
       {/* Main Table Card */}
       <div className="rounded-xl border bg-card text-card-foreground shadow-sm overflow-hidden">
         {/* Search & Filter Toolbar */}
-        <div className="p-4 border-b flex flex-col md:flex-row gap-4 items-center justify-between bg-muted/30">
+        <div className="p-4 border-b flex flex-col gap-3 bg-muted/30">
+          <div className="flex flex-col md:flex-row gap-4 items-center justify-between">
           <div className="relative w-full md:w-80">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
               type="search"
-              placeholder="Search by name, barcode, SKU..."
+              placeholder="Fuzzy search: name, brand, manufacturer, SKU, barcode..."
               className="pl-9 bg-background"
               value={searchTerm}
               onChange={(e) => {
-                setSearchTerm(e.target.value);
+                const v = e.target.value;
+                setSearchTerm(v);
                 setCurrentPage(1);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && searchTerm.trim().length >= 2) {
+                  const q = searchTerm.trim();
+                  const next = [q, ...recentSearches.filter(x => x.toLowerCase() !== q.toLowerCase())].slice(0, 6);
+                  setRecentSearches(next);
+                  setShopJson('products_recent_searches', next, shopData?.shopId);
+                }
               }}
             />
           </div>
@@ -709,7 +882,55 @@ export default function Products() {
               <Barcode className="h-4 w-4 text-primary" />
               <span className="hidden sm:inline">Scan to Search</span>
             </Button>
+
+            {/* Grid Cards vs Table Switcher */}
+            {!bulkEditMode && (
+              <div className="inline-flex rounded-lg border border-border bg-background p-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                    viewMode === 'grid' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                  title="Visual Card Grid Theme"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" /> Cards
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                    viewMode === 'table' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                  title="Table View"
+                >
+                  <Table2 className="h-3.5 w-3.5" /> Table
+                </button>
+              </div>
+            )}
           </div>
+          </div>
+
+          {recentSearches.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-border/50">
+              <span className="text-[10px] font-bold text-muted-foreground flex items-center gap-1">
+                <Clock className="h-3 w-3" /> Recent Searches:
+              </span>
+              {recentSearches.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm(q);
+                    setCurrentPage(1);
+                  }}
+                  className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-background border border-border hover:border-primary/50 text-foreground cursor-pointer"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Bulk Edit Notice Banner */}
@@ -727,7 +948,47 @@ export default function Products() {
           </div>
         )}
 
-        {/* Products Table */}
+        {/* Products Grid (Zepto-Style Cards Default) OR Table / Bulk Edit View */}
+        {viewMode === 'grid' && !bulkEditMode ? (
+          <div className="p-4">
+            {loading ? (
+              <div className="py-12 text-center text-muted-foreground">
+                <Loader2 className="h-8 w-8 animate-spin mx-auto mb-2 text-primary" />
+                Loading products...
+              </div>
+            ) : paginatedProducts.length === 0 ? (
+              <div className="py-12 text-center text-muted-foreground">
+                <Search className="h-10 w-10 mx-auto mb-3 opacity-20" />
+                <p className="font-semibold text-base text-foreground">No products found</p>
+                <p className="text-xs mt-1 max-w-sm mx-auto">
+                  {searchTerm ? 'Try adjusting your search query or clear category filters.' : 'No products found in your inventory. Click below to add products.'}
+                </p>
+                <div className="mt-4 flex items-center justify-center gap-2">
+                  <Button size="sm" variant="outline" onClick={() => fetchProducts()} disabled={loading}>
+                    <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+                  </Button>
+                  <Button size="sm" onClick={() => navigate('/products/new')} className="font-bold">
+                    <Plus className="mr-1.5 h-3.5 w-3.5" /> + Add Product
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
+                {paginatedProducts.map((product) => (
+                  <QuickCommerceProductCard
+                    key={product.id}
+                    product={product}
+                    mode="catalog"
+                    onCardClick={() => navigate(`/products/${product.id}`)}
+                    onQuickPrice={() => openPriceModal(product)}
+                    onEdit={() => navigate(`/products/${product.id}`)}
+                    onDelete={() => handleDelete(product.id)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="text-xs text-muted-foreground uppercase bg-muted/50 border-b">
@@ -988,6 +1249,7 @@ export default function Products() {
             </tbody>
           </table>
         </div>
+        )}
         
         {/* Pagination Controls */}
         <div className="p-4 border-t flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-muted-foreground bg-muted/10">
@@ -1506,6 +1768,84 @@ export default function Products() {
         products={products}
         onMerged={() => fetchProducts()}
       />
+
+      {/* Sources, Verification & Local SQLite Backup Modal */}
+      {showSourcesModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-card text-card-foreground border border-border rounded-2xl shadow-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-muted/30">
+              <div>
+                <h2 className="text-base font-bold flex items-center gap-2">
+                  <Database className="h-5 w-5 text-primary" /> Product Sources, API Status &amp; Local SQLite Backup
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Brands in Store: <strong>{masterStats.brandsCount}</strong> • Categories: <strong>{categories.length}</strong> • Cached Barcodes: <strong>{sourcesStatusData?.externalCacheCount ?? '—'}</strong>
+                </p>
+              </div>
+              <Button variant="ghost" size="icon" onClick={() => setShowSourcesModal(false)}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {/* Local SQLite Mirror Status & Manual Backup */}
+              <div className="p-3.5 rounded-xl border bg-muted/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs space-y-0.5">
+                  <p className="font-bold text-foreground flex items-center gap-1.5">
+                    <ShieldAlert className="h-4 w-4 text-emerald-600" />
+                    Hybrid Local SQLite Engine ({sourcesStatusData?.sqlite?.available ? 'Active' : 'Checking...'})
+                  </p>
+                  <p className="text-muted-foreground">
+                    SQLite Products: <strong>{sourcesStatusData?.sqlite?.productsCount ?? '—'}</strong> • SQLite Cached Barcodes: <strong>{sourcesStatusData?.sqlite?.cachedBarcodesCount ?? '—'}</strong>
+                  </p>
+                  {sqliteBackupMsg && (
+                    <p className="text-emerald-700 dark:text-emerald-300 font-bold">{sqliteBackupMsg}</p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={async () => {
+                    setSqliteBackupMsg('Creating SQLite backup...');
+                    try {
+                      const b = await api.products.createSqliteBackup();
+                      setSqliteBackupMsg(`✅ Backup saved: ${b.backupFile} (${Math.round((b.sizeBytes || 0) / 1024)} KB)`);
+                    } catch (err: any) {
+                      setSqliteBackupMsg(`❌ ${err.message || 'Backup failed'}`);
+                    }
+                  }}
+                  className="font-bold text-xs shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1.5" /> Backup Local SQLite (.db)
+                </Button>
+              </div>
+
+              {/* Verified API Registry */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-black uppercase tracking-wider text-muted-foreground">
+                  Integrated External Data Sources
+                </h3>
+                {(sourcesStatusData?.sources || []).map((src: any) => (
+                  <div key={src.id} className="p-3 rounded-xl border bg-background flex items-start justify-between gap-3 text-xs">
+                    <div>
+                      <p className="font-bold text-foreground">{src.name} <span className="font-mono text-[10px] text-muted-foreground">({src.domain})</span></p>
+                      <p className="text-muted-foreground mt-0.5">{src.scope}</p>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">License: {src.license}</p>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
+                      src.available
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                    }`}>
+                      {src.available ? 'Active' : src.authRequired ? 'Needs Key' : 'Unavailable'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

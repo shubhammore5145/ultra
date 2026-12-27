@@ -1,6 +1,6 @@
 import { Navigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { hasPermission } from '../lib/permissions';
+import { getDefaultLandingRoute, hasPermission } from '../lib/permissions';
 
 export const ProtectedRoute = ({ 
   children,
@@ -32,12 +32,12 @@ export const ProtectedRoute = ({
 
   // If a specific permission is required, check it
   if (requiredPermission && !hasPermission(userData, requiredPermission)) {
-    return <Navigate to="/pos" replace />;
+    return <Navigate to={getDefaultLandingRoute(userData)} replace />;
   }
 
   // Check role restrictions
   if (allowedRoles && !allowedRoles.includes(userData.role)) {
-    return <Navigate to="/pos" replace />;
+    return <Navigate to={getDefaultLandingRoute(userData)} replace />;
   }
 
   return children ? <>{children}</> : <Outlet />;

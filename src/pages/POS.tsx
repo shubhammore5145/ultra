@@ -8,7 +8,7 @@ import {
   Loader2, X, CheckCircle2, MessageCircle, Mic, Camera, Printer, 
   Barcode, Smartphone, Sparkles, User, AlertTriangle, UserCheck,
   RotateCcw, BadgePercent, Calculator,
-  Coins, Globe, Clock, Flame, Gift, BarChart3, ChevronDown, ChevronUp, ShieldAlert
+  Coins, Globe, Clock, Flame, Gift, BarChart3, ChevronDown, ChevronUp, ShieldAlert, Share2
 } from 'lucide-react';
 import { CameraScanner } from '../components/CameraScanner';
 import Tesseract from 'tesseract.js';
@@ -27,6 +27,7 @@ import { POSSalesReturnModal } from '../components/pos/POSSalesReturnModal';
 import { saveReceiptOffline, cacheProductsOffline, getCachedProductsOffline, pruneOldReceipts } from '../lib/storage';
 import { getShopJson, setShopJson, resolveShopGstEnabled } from '../lib/shopStorage';
 import { formatWhatsAppBillText } from '../lib/whatsappBillText';
+import { shareContentMobile } from '../lib/pwaInstall';
 import JsBarcode from 'jsbarcode';
 import { QRCodeSVG } from 'qrcode.react';
 
@@ -241,7 +242,6 @@ export default function POS() {
   const [discountValue, setDiscountValue] = useState('');
   const [roundOffEnabled, setRoundOffEnabled] = useState(false);
   const [redeemPoints, setRedeemPoints] = useState(false);
-  const [allowCreditLimitOverride, setAllowCreditLimitOverride] = useState(false);
   const [showLiveCounter, setShowLiveCounter] = useState<boolean>(() =>
     Boolean(getShopJson<boolean>('pos_show_live_counter', true, shopData?.shopId))
   );
@@ -397,6 +397,7 @@ export default function POS() {
 
   // Non-blocking toast notification on bill complete
   const [checkoutToast, setCheckoutToast] = useState<{ id: string; total: number; paymentMethod: string } | null>(null);
+  const [receiptBannerPaused, setReceiptBannerPaused] = useState(false);
 
   // Track pending print transaction ID so React commits DOM + SVG barcode before printing
   const pendingPrintTxRef = useRef<string | null>(null);
@@ -415,7 +416,7 @@ export default function POS() {
   const [showScannerMenu, setShowScannerMenu] = useState(false);
   const [showPhysicalScannerReady, setShowPhysicalScannerReady] = useState(false);
 
-  // Split Payment State
+  // Split Payment & Credit Limit State
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [splitAmounts, setSplitAmounts] = useState({ cash: 0, upi: 0, udhar: 0 });
   const [cashTendered, setCashTendered] = useState('');
@@ -504,9 +505,6 @@ export default function POS() {
       const successMsg = `WhatsApp bill sent (+91 ${cleanPh})! ✅`;
       if (isMountedRef.current) {
         setFloatingNotification(successMsg);
-        setTimeout(() => {
-          if (isMountedRef.current) setFloatingNotification('');
-        }, 5000);
       }
     } catch (err: any) {
       console.warn('WhatsApp auto-send (silent background dispatch):', err?.message);
@@ -719,7 +717,6 @@ export default function POS() {
     setCustomerPhone(cleanPhone(cust.phone || ''));
     setShowCustomerSuggestions(false);
     setRedeemPoints(false);
-    setAllowCreditLimitOverride(false);
   };
 
   const handleClearCustomer = () => {
@@ -728,7 +725,6 @@ export default function POS() {
     setCustomerPhone('');
     setShowCustomerSuggestions(false);
     setRedeemPoints(false);
-    setAllowCreditLimitOverride(false);
   };
 
   // O(1) lookup maps so barcode scanning & pricing stay instant even with 10,000+ products
@@ -1581,7 +1577,9 @@ export default function POS() {
   }
 
   const matchedCustomerForCredit = useMemo(() => {
-    if (selectedCustomer) return selectedCustomer;
+    if (selectedCustomer) {
+      return customers.find(c => c.id === selectedCustomer.id) || selectedCustomer;
+    }
     const clean = cleanPhone(customerPhone);
     if (clean.length === 10) {
       return customers.find(c => cleanPhone(c.phone || '') === clean) || null;
@@ -1606,6 +1604,10 @@ export default function POS() {
 
   const custCreditLimit = Number(matchedCustomerForCredit?.creditLimit || 0);
   const custCurrentBalance = Number(matchedCustomerForCredit?.balance || 0);
+  const remainingCreditLimit = custCreditLimit > 0
+    ? Math.max(0, Number((custCreditLimit - custCurrentBalance).toFixed(2)))
+    : Infinity;
+  const isCreditLimitReached = Boolean(matchedCustomerForCredit && custCreditLimit > 0 && remainingCreditLimit <= 0);
   const projectedUdharAfterTotal = custCurrentBalance + total;
   const isTotalUdharOverLimit = Boolean(
     matchedCustomerForCredit && custCreditLimit > 0 && projectedUdharAfterTotal > custCreditLimit
@@ -1653,11 +1655,12 @@ export default function POS() {
       plannedUdharDelta > 0 &&
       matchedCustomerForCredit &&
       custCreditLimit > 0 &&
-      custCurrentBalance + plannedUdharDelta > custCreditLimit &&
-      !allowCreditLimitOverride
+      custCurrentBalance + plannedUdharDelta > custCreditLimit
     ) {
       triggerStockAlert(
-        `🚫 Udhar Blocked: ${matchedCustomerForCredit.name}'s credit limit is ₹${custCreditLimit}. Due ₹${custCurrentBalance.toFixed(0)} + ₹${plannedUdharDelta.toFixed(0)} exceeds limit! Enable override in payment/cart to proceed.`
+        remainingCreditLimit <= 0
+          ? `🚫 Credit Limit Ended: ${matchedCustomerForCredit.name} has reached their ₹${custCreditLimit} Udhar limit (Due: ₹${custCurrentBalance.toFixed(0)}). Collect payment or bill via Cash/UPI.`
+          : `🚫 Udhar Blocked: ${matchedCustomerForCredit.name}'s credit limit is ₹${custCreditLimit}. Remaining Udhar allowed: ₹${remainingCreditLimit.toFixed(0)}.`
       );
       return;
     }
@@ -1865,6 +1868,7 @@ export default function POS() {
       }
 
       pendingPrintTxRef.current = shouldAutoPrint ? txId : null;
+      setReceiptBannerPaused(false);
       setCheckoutResult(billDataToSave);
       setCheckoutToast({
         id: txId,
@@ -1904,7 +1908,6 @@ export default function POS() {
       setDiscountValue('');
       setRoundOffEnabled(false);
       setRedeemPoints(false);
-      setAllowCreditLimitOverride(false);
       setShowMobileCart(false);
 
       // Persist transaction (and any new customer) to backend in the background with automatic offline queue fallback
@@ -1970,7 +1973,6 @@ export default function POS() {
     setDiscountValue('');
     setCartCashReceived('');
     setFloatingNotification(`⏸️ Bill parked (${newHeld.label}) — ready for next customer`);
-    setTimeout(() => setFloatingNotification(''), 3000);
   }, [cart, heldBills, customerName, selectedCustomer, customerPhone, discountType, discountValue, pricingMode, total, saveHeldBills]);
 
   const handleResumeHeldBill = useCallback((held: (typeof heldBills)[number]) => {
@@ -2044,7 +2046,21 @@ export default function POS() {
         handleCheckout('upi');
       } else if (e.key === 'F9' && cart.length > 0 && !checkoutLoading) {
         e.preventDefault();
-        if (selectedCustomer || cleanPhone(customerPhone).length === 10) {
+        if (isCreditLimitReached) {
+          triggerStockAlert(
+            `🚫 Limit Ended: ${matchedCustomerForCredit?.name}'s Udhar limit (₹${custCreditLimit}) is full. Bill via Cash or UPI.`
+          );
+          setSplitAmounts({ cash: total, upi: 0, udhar: 0 });
+          setShowPaymentModal(true);
+        } else if (isTotalUdharOverLimit) {
+          const allowedUdhar = remainingCreditLimit;
+          setSplitAmounts({
+            cash: Math.max(0, Number((total - allowedUdhar).toFixed(2))),
+            upi: 0,
+            udhar: allowedUdhar
+          });
+          setShowPaymentModal(true);
+        } else if (selectedCustomer || cleanPhone(customerPhone).length === 10) {
           handleCheckout('udhar');
         } else {
           setSplitAmounts({ cash: 0, upi: 0, udhar: total });
@@ -2134,6 +2150,28 @@ export default function POS() {
     dispatchWhatsAppBill(targetPhone, text, checkoutResult.id);
   };
 
+  const handleShareReceiptMobile = async () => {
+    if (!checkoutResult) return;
+    const text = buildWhatsAppBillText(
+      checkoutResult.id,
+      checkoutResult.total,
+      checkoutResult.customerPhone || '',
+      checkoutResult.items,
+      checkoutResult.discountAmount,
+      'Paid',
+      checkoutResult.customerName || ''
+    );
+    const receiptUrl = `${window.location.origin}/receipt/${checkoutResult.id}`;
+    const res = await shareContentMobile({
+      title: `Bill #${checkoutResult.id.slice(-8).toUpperCase()}`,
+      text,
+      url: receiptUrl
+    });
+    if (res === 'copied') {
+      alert('Bill details & receipt link copied to clipboard!');
+    }
+  };
+
   const handlePrintReceipt = useCallback(() => {
     const paperSpec = getConfiguredPaperSize(shopData);
     const el = document.getElementById('receipt-template');
@@ -2186,6 +2224,24 @@ export default function POS() {
     return () => window.removeEventListener('keydown', handleModalKeyDown);
   }, [checkoutResult, handlePrintReceipt]);
 
+  // Auto-dismiss receipt notification banner in 4.5s (pauses while hovered/focused)
+  useEffect(() => {
+    if (!checkoutResult || receiptBannerPaused) return;
+    const timer = setTimeout(() => {
+      setCheckoutResult(null);
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [checkoutResult, receiptBannerPaused]);
+
+  // Unified 4s auto-dismiss for floating notifications
+  useEffect(() => {
+    if (!floatingNotification) return;
+    const timer = setTimeout(() => {
+      if (isMountedRef.current) setFloatingNotification('');
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [floatingNotification]);
+
   const handleVoiceSearch = () => {
     if (!requireFeature('voice_billing')) return;
     if (!voiceSupported) {
@@ -2226,8 +2282,8 @@ export default function POS() {
   return (
     <div className="flex flex-col md:flex-row h-full min-h-0 gap-4 relative print:block print:h-auto print:gap-0">
       {/* Non-blocking Checkout Success Toast */}
-      {checkoutToast && (
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[9999] max-w-md w-[92%] sm:w-auto bg-slate-900/95 backdrop-blur-md text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 border border-emerald-500/40 animate-in slide-in-from-top-4 fade-in duration-300 print:hidden">
+      {!checkoutResult && checkoutToast && (
+        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[9999] max-w-md w-[92%] sm:w-auto bg-slate-900/95 backdrop-blur-md text-white px-4 py-3 pb-3.5 rounded-2xl shadow-2xl flex items-center gap-3 border border-emerald-500/40 animate-in slide-in-from-top-4 fade-in duration-300 overflow-hidden print:hidden">
           <div className="h-8 w-8 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
             <CheckCircle2 className="h-5 w-5" />
           </div>
@@ -2246,19 +2302,25 @@ export default function POS() {
           >
             <X className="h-4 w-4" />
           </button>
+          <div className="toast-countdown-track">
+            <div key={checkoutToast.id} className="toast-countdown-fill bg-emerald-400" style={{ animationDuration: '4.5s' }} />
+          </div>
         </div>
       )}
 
-      {/* Floating Notification for WhatsApp Bill */}
+      {/* Floating Notification for WhatsApp / Hold Bill */}
       {floatingNotification && (
-        <div className="fixed top-5 right-5 z-[9999] max-w-sm w-full bg-emerald-600 text-white px-5 py-3.5 rounded-2xl shadow-2xl flex items-center gap-3 border border-emerald-400/40 animate-in slide-in-from-top-4 fade-in duration-300 print:hidden">
-          <CheckCircle2 className="h-6 w-6 text-white shrink-0" />
-          <div className="flex-1 text-sm font-semibold">
+        <div className="fixed top-5 right-4 sm:right-5 z-[9999] max-w-sm w-[calc(100%-2rem)] sm:w-full bg-emerald-600 text-white px-4 py-3 pb-3.5 rounded-2xl shadow-2xl flex items-center gap-3 border border-emerald-400/40 animate-in slide-in-from-top-4 fade-in duration-300 overflow-hidden print:hidden">
+          <CheckCircle2 className="h-5 w-5 text-white shrink-0" />
+          <div className="flex-1 text-xs sm:text-sm font-semibold">
             {floatingNotification}
           </div>
-          <button onClick={() => setFloatingNotification('')} className="text-white/80 hover:text-white p-1">
+          <button onClick={() => setFloatingNotification('')} className="text-white/80 hover:text-white p-1 cursor-pointer">
             <X className="h-4 w-4" />
           </button>
+          <div className="toast-countdown-track">
+            <div key={floatingNotification} className="toast-countdown-fill bg-white/90" style={{ animationDuration: '4s' }} />
+          </div>
         </div>
       )}
 
@@ -2266,20 +2328,23 @@ export default function POS() {
 
       {/* Floating Stock Limit Warning Notification */}
       {stockWarning && (
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[9999] max-w-md w-[92%] sm:w-auto bg-rose-600 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 border border-rose-400 animate-in slide-in-from-top-4 duration-200 print:hidden">
+        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[9999] max-w-md w-[92%] sm:w-auto bg-rose-600 text-white px-4 py-3 pb-3.5 rounded-2xl shadow-2xl flex items-center gap-3 border border-rose-400 animate-in slide-in-from-top-4 duration-200 overflow-hidden print:hidden">
           <AlertTriangle className="h-5 w-5 text-amber-300 shrink-0 animate-bounce" />
-          <p className="text-sm font-bold flex-1">{stockWarning}</p>
+          <p className="text-xs sm:text-sm font-bold flex-1">{stockWarning}</p>
           <button 
             type="button" 
             onClick={() => setStockWarning('')} 
-            className="p-1 rounded-lg hover:bg-white/20 text-white/90 active:scale-90"
+            className="p-1 rounded-lg hover:bg-white/20 text-white/90 active:scale-90 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
+          <div className="toast-countdown-track">
+            <div key={stockWarning} className="toast-countdown-fill bg-amber-300" style={{ animationDuration: '4.5s' }} />
+          </div>
         </div>
       )}
 
-      {/* Checkout Success Print Bar (Always Prominent Above Modals & Drawers) */}
+      {/* Checkout Success Print Bar (Clean 2-Row Toast with Auto-Close & Countdown Line) */}
       {checkoutResult && (() => {
         const modalItems = checkoutResult.items || [];
         const modalTotalMrp = modalItems.reduce((sum, it) => {
@@ -2298,37 +2363,54 @@ export default function POS() {
         return (
           <div
             id="receipt-modal"
-            className="fixed top-4 left-1/2 -translate-x-1/2 z-[165] w-[95%] max-w-xl bg-card text-foreground px-4 py-3.5 rounded-2xl shadow-2xl border-2 border-emerald-500 animate-in fade-in slide-in-from-top-4 duration-200 no-print print:hidden"
+            onMouseEnter={() => setReceiptBannerPaused(true)}
+            onMouseLeave={() => setReceiptBannerPaused(false)}
+            className="toast-pause-host fixed top-4 left-1/2 -translate-x-1/2 z-[165] w-[94%] max-w-lg bg-card text-foreground px-4 pt-3.5 pb-4 rounded-2xl shadow-2xl border-2 border-emerald-500 animate-in fade-in slide-in-from-top-4 duration-200 overflow-hidden no-print print:hidden"
           >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="p-2 rounded-xl bg-emerald-500 text-white shrink-0 shadow-sm">
-                  <CheckCircle2 className="h-5 w-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-black text-sm text-foreground">
-                      Bill #{checkoutResult.id.slice(-8).toUpperCase()} Ready
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-black">
-                      ₹{checkoutResult.total.toFixed(2)} ({(checkoutResult.paymentMethod || 'Cash').toUpperCase()})
-                    </span>
-                    {Number(checkoutResult.changeReturn || 0) > 0 && (
-                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-black">
-                        Change: ₹{Number(checkoutResult.changeReturn).toFixed(2)}
+            <div className="space-y-3">
+              {/* Row 1: Crisp Title + Price Badge + Close */}
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className="p-2 rounded-xl bg-emerald-500 text-white shrink-0 shadow-sm mt-0.5">
+                    <CheckCircle2 className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-black text-sm text-foreground whitespace-nowrap">
+                        Bill #{checkoutResult.id.slice(-8).toUpperCase()} Ready
                       </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground font-medium mt-0.5">
-                    {modalTotalSavings > 0
-                      ? `Customer saved ₹${modalTotalSavings.toFixed(2)} (${modalTotalMrp > 0 ? Math.round((modalTotalSavings / modalTotalMrp) * 100) : 0}%) • `
-                      : ''}
-                    Click Print Bill or press Enter to open thermal print dialog
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-black whitespace-nowrap">
+                        ₹{checkoutResult.total.toFixed(2)} ({(checkoutResult.paymentMethod || 'Cash').toUpperCase()})
+                      </span>
+                      {Number(checkoutResult.changeReturn || 0) > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-black whitespace-nowrap">
+                          Change: ₹{Number(checkoutResult.changeReturn).toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground font-medium mt-1 leading-snug">
+                      {modalTotalSavings > 0
+                        ? `Customer saved ₹${modalTotalSavings.toFixed(2)} (${modalTotalMrp > 0 ? Math.round((modalTotalSavings / modalTotalMrp) * 100) : 0}%) • `
+                        : ''}
+                      Auto-closing in 4.5s • Press Enter to print
+                    </p>
                   </div>
                 </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 w-8 p-0 text-muted-foreground hover:text-foreground rounded-xl shrink-0 cursor-pointer"
+                  onClick={() => setCheckoutResult(null)}
+                  title="Close (Esc)"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {/* Row 2: Clean Uncrowded Action Strip */}
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   type="button"
                   size="sm"
@@ -2345,29 +2427,38 @@ export default function POS() {
                 >
                   <FileText className="h-3.5 w-3.5 mr-1" /> Receipt
                 </Link>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleShareReceiptMobile}
+                  className="h-9 px-3 text-xs rounded-xl font-bold border-blue-500/40 text-blue-700 dark:text-blue-300 cursor-pointer"
+                  title="Share Bill via Phone Apps"
+                >
+                  <Share2 className="h-3.5 w-3.5 mr-1" /> Share
+                </Button>
                 {canAccess('whatsapp_bills') && (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
                     onClick={handleWhatsAppBill}
-                    className="h-9 px-2.5 text-xs rounded-xl font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                    className="h-9 px-3 text-xs rounded-xl font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300 cursor-pointer"
                     title="Send on WhatsApp"
                   >
-                    <MessageCircle className="h-3.5 w-3.5" />
+                    <MessageCircle className="h-3.5 w-3.5 mr-1" /> WhatsApp
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="h-9 w-9 p-0 text-muted-foreground hover:text-foreground rounded-xl"
-                  onClick={() => setCheckoutResult(null)}
-                  title="Close (Esc)"
-                >
-                  <X className="h-4 w-4" />
-                </Button>
               </div>
+            </div>
+
+            {/* Shrinking Auto-Close Countdown Bar */}
+            <div className="toast-countdown-track bg-emerald-500/15">
+              <div
+                key={checkoutResult.id}
+                className="toast-countdown-fill bg-emerald-500"
+                style={{ animationDuration: '4.5s' }}
+              />
             </div>
           </div>
         );
@@ -2962,7 +3053,7 @@ export default function POS() {
 
       {/* Mobile Floating Cart Summary - Only visible when cart has items */}
       {cart.length > 0 && (
-        <div className="md:hidden fixed bottom-[60px] left-2 right-2 sm:left-4 sm:right-4 p-2.5 sm:p-3 bg-card/95 backdrop-blur-xl border border-border/80 rounded-2xl shadow-[0_8px_30px_rgba(0,0,0,0.25)] z-40 animate-in slide-in-from-bottom-3 duration-200">
+        <div className="md:hidden fixed bottom-[calc(62px+env(safe-area-inset-bottom))] left-2 right-2 sm:left-4 sm:right-4 p-2.5 sm:p-3 bg-card/95 backdrop-blur-xl border border-border/80 rounded-2xl shadow-[0_8px_30px_rgba(0,0,0,0.25)] z-40 animate-in slide-in-from-bottom-3 duration-200">
           {lastAddedInfo && (
             <div className="mb-2 px-2.5 py-1.5 bg-emerald-600 text-white text-xs font-bold rounded-xl flex items-center justify-between animate-in slide-in-from-bottom-2 shadow-xs">
               <span className="truncate">✓ Added: {lastAddedInfo.name}</span>
@@ -3481,28 +3572,19 @@ export default function POS() {
               </div>
 
               {custCreditLimit > 0 && (
-                <div className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center justify-between gap-1 border ${
-                  isTotalUdharOverLimit
+                <div className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold flex items-center justify-between gap-1.5 border ${
+                  isCreditLimitReached || isTotalUdharOverLimit
                     ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800'
                     : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
                 }`}>
                   <span className="flex items-center gap-1 truncate">
-                    <ShieldAlert className="h-3 w-3 shrink-0" />
-                    Limit: ₹{custCreditLimit} {isTotalUdharOverLimit ? `(Over by ₹${(projectedUdharAfterTotal - custCreditLimit).toFixed(0)})` : ''}
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                    {isCreditLimitReached
+                      ? `🚫 Limit Ended (₹${custCreditLimit})`
+                      : isTotalUdharOverLimit
+                      ? `⚠️ Limit: ₹${custCreditLimit} • Left: ₹${remainingCreditLimit.toFixed(0)} (Bill over limit)`
+                      : `Limit: ₹${custCreditLimit} • Left: ₹${remainingCreditLimit.toFixed(0)}`}
                   </span>
-                  {isTotalUdharOverLimit && (
-                    <button
-                      type="button"
-                      onClick={() => setAllowCreditLimitOverride(prev => !prev)}
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-black border shrink-0 cursor-pointer ${
-                        allowCreditLimitOverride
-                          ? 'bg-rose-700 text-white border-rose-800'
-                          : 'bg-white text-rose-700 border-rose-400'
-                      }`}
-                    >
-                      {allowCreditLimitOverride ? '✓ Override ON' : 'Override'}
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -3737,16 +3819,27 @@ export default function POS() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={checkoutLoading}
+                  disabled={checkoutLoading || isCreditLimitReached}
                   onClick={() => {
-                    setSplitAmounts({ cash: 0, upi: 0, udhar: total });
+                    if (isCreditLimitReached) return;
+                    const maxUdharForBill = custCreditLimit > 0 ? Math.min(total, remainingCreditLimit) : total;
+                    const cashRemainder = Math.max(0, Number((total - maxUdharForBill).toFixed(2)));
+                    setSplitAmounts({ cash: cashRemainder, upi: 0, udhar: maxUdharForBill });
                     setCashTendered('');
                     setShowPaymentModal(true);
                   }}
-                  className="h-9 border-amber-400 text-amber-700 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300 font-bold text-xs rounded-xl"
-                  title="Udhar / Split Payment (F9)"
+                  className={`h-9 font-bold text-xs rounded-xl ${
+                    isCreditLimitReached
+                      ? 'border-rose-300 bg-rose-50 text-rose-600 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300 opacity-75 cursor-not-allowed'
+                      : 'border-amber-400 text-amber-700 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300'
+                  }`}
+                  title={
+                    isCreditLimitReached
+                      ? `Credit limit of ₹${custCreditLimit} reached — Cash or UPI only`
+                      : 'Udhar / Split Payment (F9)'
+                  }
                 >
-                  📝 Udhar (F9)
+                  {isCreditLimitReached ? '🚫 Limit Ended' : '📝 Udhar (F9)'}
                 </Button>
               </div>
             )}
@@ -3817,13 +3910,25 @@ export default function POS() {
                   </button>
                   <button
                     type="button"
+                    disabled={isCreditLimitReached}
                     onClick={() => {
-                      setSplitAmounts({ cash: 0, upi: 0, udhar: total });
+                      if (isCreditLimitReached) return;
+                      const maxUdhar = custCreditLimit > 0 ? Math.min(total, remainingCreditLimit) : total;
+                      const remCash = Math.max(0, Number((total - maxUdhar).toFixed(2)));
+                      setSplitAmounts({ cash: remCash, upi: 0, udhar: maxUdhar });
                       setCashTendered('');
                     }}
-                    className="text-[11px] font-bold bg-white/20 hover:bg-white/30 text-white py-1.5 px-1 rounded-xl transition-all text-center"
+                    className={`text-[11px] font-bold py-1.5 px-1 rounded-xl transition-all text-center ${
+                      isCreditLimitReached
+                        ? 'bg-rose-500/40 text-rose-100 cursor-not-allowed opacity-80'
+                        : 'bg-white/20 hover:bg-white/30 text-white cursor-pointer'
+                    }`}
                   >
-                    📝 All Udhar
+                    {isCreditLimitReached
+                      ? '🚫 Limit Ended'
+                      : isTotalUdharOverLimit
+                      ? `📝 Max Udhar ₹${remainingCreditLimit.toFixed(0)}`
+                      : '📝 All Udhar'}
                   </button>
                 </div>
               </div>
@@ -3968,14 +4073,24 @@ export default function POS() {
                     <span className="font-mono text-emerald-700 dark:text-emerald-300">
                       +91 {cleanPhone(selectedCustomer.phone)}
                     </span>
-                    {Number(selectedCustomer.balance || 0) > 0 ? (
+                    {Number(matchedCustomerForCredit?.balance || 0) > 0 ? (
                       <span className="font-bold text-rose-600">
-                        Previous Udhar: ₹{Number(selectedCustomer.balance).toFixed(2)}
+                        Previous Udhar: ₹{Number(matchedCustomerForCredit?.balance || 0).toFixed(2)}
                       </span>
                     ) : (
                       <span className="font-medium text-emerald-600">All Cleared</span>
                     )}
                   </div>
+                  {custCreditLimit > 0 && (
+                    <div className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border flex items-center justify-between ${
+                      isCreditLimitReached
+                        ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800'
+                        : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                    }`}>
+                      <span>Credit Limit: ₹{custCreditLimit.toFixed(0)}</span>
+                      <span>{isCreditLimitReached ? '🚫 Limit Ended (₹0 left)' : `Remaining: ₹${remainingCreditLimit.toFixed(0)}`}</span>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div ref={modalCustomerDropdownRef} className="relative flex flex-col gap-2 bg-muted/40 p-3 rounded-2xl border border-border">
@@ -4100,9 +4215,10 @@ export default function POS() {
                       value={splitAmounts.cash || ''} 
                       onChange={(e) => {
                         const val = parseFloat(e.target.value) || 0;
-                        if (autoRemainderToUdhar) {
+                        if (autoRemainderToUdhar && !isCreditLimitReached) {
                           const rem = Math.max(0, Number((total - val - splitAmounts.upi).toFixed(2)));
-                          setSplitAmounts({ cash: val, upi: splitAmounts.upi, udhar: rem });
+                          const cappedUdhar = custCreditLimit > 0 ? Math.min(rem, remainingCreditLimit) : rem;
+                          setSplitAmounts({ cash: val, upi: splitAmounts.upi, udhar: cappedUdhar });
                         } else {
                           setSplitAmounts(p => ({ ...p, cash: val }));
                         }
@@ -4137,9 +4253,10 @@ export default function POS() {
                       value={splitAmounts.upi || ''} 
                       onChange={(e) => {
                         const val = parseFloat(e.target.value) || 0;
-                        if (autoRemainderToUdhar) {
+                        if (autoRemainderToUdhar && !isCreditLimitReached) {
                           const rem = Math.max(0, Number((total - splitAmounts.cash - val).toFixed(2)));
-                          setSplitAmounts({ cash: splitAmounts.cash, upi: val, udhar: rem });
+                          const cappedUdhar = custCreditLimit > 0 ? Math.min(rem, remainingCreditLimit) : rem;
+                          setSplitAmounts({ cash: splitAmounts.cash, upi: val, udhar: cappedUdhar });
                         } else {
                           setSplitAmounts(p => ({ ...p, upi: val }));
                         }
@@ -4217,24 +4334,34 @@ export default function POS() {
                     <Input 
                       type="number" 
                       step="0.01"
-                      placeholder="0.00"
+                      min="0"
+                      max={custCreditLimit > 0 ? remainingCreditLimit : undefined}
+                      disabled={isCreditLimitReached}
+                      placeholder={isCreditLimitReached ? 'Limit Ended' : '0.00'}
                       value={splitAmounts.udhar || ''} 
-                      onChange={(e) => setSplitAmounts(p => ({ ...p, udhar: parseFloat(e.target.value) || 0 }))}
-                      className="pl-7 font-black text-lg h-11 bg-background border-orange-300 dark:border-orange-800 text-orange-600 dark:text-orange-400"
+                      onChange={(e) => {
+                        const raw = Math.max(0, parseFloat(e.target.value) || 0);
+                        setSplitAmounts(p => ({ ...p, udhar: raw }));
+                      }}
+                      className={`pl-7 font-black text-lg h-11 bg-background border-orange-300 dark:border-orange-800 text-orange-600 dark:text-orange-400 ${
+                        isCreditLimitReached ? 'opacity-50 cursor-not-allowed' : ''
+                      }`}
                     />
                   </div>
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="text-xs h-11 px-2.5 shrink-0 border-orange-300 text-orange-600 hover:bg-orange-50 font-bold"
-                    title="Allocate remaining to Udhar"
+                    disabled={isCreditLimitReached}
+                    className="text-xs h-11 px-2.5 shrink-0 border-orange-300 text-orange-600 hover:bg-orange-50 font-bold disabled:opacity-50"
+                    title={isCreditLimitReached ? 'Credit limit ended' : 'Allocate remaining (up to credit limit) to Udhar'}
                     onClick={() => {
                       const rem = Math.max(0, Number((total - splitAmounts.cash - splitAmounts.upi).toFixed(2)));
-                      setSplitAmounts(p => ({ ...p, udhar: rem }));
+                      const capped = custCreditLimit > 0 ? Math.min(rem, remainingCreditLimit) : rem;
+                      setSplitAmounts(p => ({ ...p, udhar: capped }));
                     }}
                   >
-                    + Udhar
+                    {isCreditLimitReached ? 'Limit Ended' : '+ Udhar'}
                   </Button>
                 </div>
 
@@ -4251,6 +4378,11 @@ export default function POS() {
                     );
                   }
                   if (diff > 0) {
+                    const maxUdharRoom = custCreditLimit > 0
+                      ? Math.max(0, Number((remainingCreditLimit - splitAmounts.udhar).toFixed(2)))
+                      : diff;
+                    const canAddAnyUdhar = maxUdharRoom > 0;
+                    const addUdharAmt = Math.min(diff, maxUdharRoom);
                     return (
                       <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-2xl space-y-2 text-xs">
                         <div className="flex justify-between items-center font-bold text-amber-950 dark:text-amber-200">
@@ -4261,10 +4393,11 @@ export default function POS() {
                           <Button
                             type="button"
                             size="sm"
-                            className="flex-1 h-8 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white"
-                            onClick={() => setSplitAmounts(p => ({ ...p, udhar: Number((p.udhar + diff).toFixed(2)) }))}
+                            disabled={!canAddAnyUdhar}
+                            className="flex-1 h-8 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50"
+                            onClick={() => setSplitAmounts(p => ({ ...p, udhar: Number((p.udhar + addUdharAmt).toFixed(2)) }))}
                           >
-                            + Add ₹{diff.toFixed(2)} to Udhar
+                            {canAddAnyUdhar ? `+ Add ₹${addUdharAmt.toFixed(2)} to Udhar` : '🚫 Udhar Limit Ended'}
                           </Button>
                           <Button
                             type="button"
@@ -4359,19 +4492,16 @@ export default function POS() {
                 )}
 
                 {splitAmounts.udhar > 0 && matchedCustomerForCredit && custCreditLimit > 0 && (custCurrentBalance + splitAmounts.udhar) > custCreditLimit && (
-                  <div className="text-xs font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200 p-2.5 rounded-xl border border-rose-300 dark:border-rose-800 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span>🚫 Exceeds Credit Limit (₹{custCreditLimit}): Due ₹{custCurrentBalance.toFixed(0)} + ₹{splitAmounts.udhar.toFixed(0)}</span>
-                      <button
-                        type="button"
-                        onClick={() => setAllowCreditLimitOverride(prev => !prev)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-black border shrink-0 cursor-pointer ${
-                          allowCreditLimitOverride ? 'bg-rose-700 text-white border-rose-800' : 'bg-white text-rose-700 border-rose-400'
-                        }`}
-                      >
-                        {allowCreditLimitOverride ? '✓ Override Active' : 'Allow Override'}
-                      </button>
-                    </div>
+                  <div className="text-xs font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200 p-3 rounded-xl border-2 border-rose-400 dark:border-rose-700 space-y-1">
+                    <p className="flex items-center gap-1.5">
+                      <ShieldAlert className="h-4 w-4 shrink-0" />
+                      <span>
+                        Credit Limit Exceeded! Limit is ₹{custCreditLimit.toFixed(0)} (Current Due: ₹{custCurrentBalance.toFixed(0)}, Max New Udhar: ₹{remainingCreditLimit.toFixed(0)})
+                      </span>
+                    </p>
+                    <p className="text-[11px] font-medium text-rose-600 dark:text-rose-300">
+                      Reduce Udhar to ₹{remainingCreditLimit.toFixed(0)} or less and collect the rest via Cash / UPI.
+                    </p>
                   </div>
                 )}
               </div>
@@ -4422,8 +4552,7 @@ export default function POS() {
                     splitAmounts.udhar > 0 &&
                     Boolean(matchedCustomerForCredit) &&
                     custCreditLimit > 0 &&
-                    (custCurrentBalance + splitAmounts.udhar) > custCreditLimit &&
-                    !allowCreditLimitOverride
+                    (custCurrentBalance + splitAmounts.udhar) > custCreditLimit
                   ) ||
                   (
                     Number((splitAmounts.cash + splitAmounts.upi + splitAmounts.udhar).toFixed(2)) < (total - 0.01) &&

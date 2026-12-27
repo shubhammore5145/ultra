@@ -346,12 +346,12 @@ const FEATURES: GuideFeature[] = [
     steps: {
       en: [
         'In Udhar Book, click "Add New Customer & Udhari" to create a customer and record their opening credit/payment in one step.',
-        'Click "+ Credit Limit" (or the Limit badge) on any customer card to set a maximum allowed Udhar balance (e.g. ₹5,000). POS will warn and block new Udhar bills exceeding that limit (unless Override is clicked).',
+        'Click "+ Credit Limit" (or the Limit badge) on any customer card to set a maximum allowed Udhar balance (e.g. ₹5,000). Both POS Billing and Udhar Book show the remaining limit ("Limit Ended" once full) and strictly block/disable Udhar exceeding that limit.',
         'Tap "Passbook Statement" on any card to open full transaction history in a clean popup, or "Reminder" to send a WhatsApp due alert.'
       ],
       mr: [
         'Udhar Book मधील "Add New Customer & Udhari" वर क्लिक करून एकाच वेळी ग्राहक बनवा आणि उधारी किंवा जमा रक्कम लिहा.',
-        'कोणत्याही ग्राहकाच्या कार्डवर "+ Credit Limit" वर क्लिक करून कमाल मर्यादा (उदा. ₹५,०००) सेट करा. मर्यादा ओलांडल्यास POS बिल अडवते (गरज असल्यास Override करता येते).',
+        'कोणत्याही ग्राहकाच्या कार्डवर "+ Credit Limit" वर क्लिक करून कमाल मर्यादा (उदा. ₹५,०००) सेट करा. मर्यादा पूर्ण झाल्यावर POS बिलिंग आणि Udhar Book मध्ये "Limit Ended" दिसते आणि मर्यादेपेक्षा जास्त उधारी देणे बंद होते.',
         '"Passbook Statement" वर क्लिक करून संपूर्ण हिशोब पॉपअपमध्ये पहा किंवा "Reminder" ने WhatsApp मेसेज पाठवा.'
       ]
     }

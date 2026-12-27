@@ -1,7 +1,13 @@
 import type { DamagedItem, StockMovement, SalesReturn, CashCounterClosing } from '../types';
 import { parseAndValidateToken } from './tokenSecurity';
-import { idbSet } from './storage';
+import { idbGet, idbSet, cacheProductsOffline, getCachedProductsOffline } from './storage';
 import { getShopJson, setShopJson } from './shopStorage';
+
+function isNetworkOfflineError(err: any): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  if (err && typeof err.status === 'number') return false;
+  return true;
+}
 
 // Use relative path for API so it works perfectly with Vite proxy or production
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -236,7 +242,7 @@ async function fetchAPI(endpoint: string, options: RequestInit & { timeoutMs?: n
     const isTimeout = err?.name === 'AbortError';
     throw new Error(
       isTimeout
-        ? `Request timed out after ${Math.round(timeoutMs / 1000)}s`
+        ? `Request timed out after ${Math.round(timeoutMs / 1000)}s — backend server may be waking up or not started. Please check backend & tap Retry.`
         : `Unable to reach backend server (${err?.message || 'Network Error'}). Please ensure the API server is running.`
     );
   } finally {
@@ -254,7 +260,12 @@ async function fetchAPI(endpoint: string, options: RequestInit & { timeoutMs?: n
   }
 
   if (!response.ok) {
-    const err: any = new Error(data?.error || `API Request Failed with status ${response.status}`);
+    const rawMsg = data?.error || `API Request Failed with status ${response.status}`;
+    const friendlyMsg =
+      response.status === 404 && rawMsg === 'API route not found'
+        ? 'API route not found — please restart your local backend server (`npm run dev`) or deploy the latest `backend/` code to Render.'
+        : rawMsg;
+    const err: any = new Error(friendlyMsg);
     err.status = response.status;
     err.data = data;
     throw err;
@@ -328,7 +339,16 @@ export const api = {
       if (_productsCache && (now - _productsCache.timestamp < 15000) && _productsCache.shopId === shopId) {
         return _productsCache.data;
       }
-      const res = await fetchAPI('/products', { method: 'GET' });
+      let res: any;
+      try {
+        res = await fetchAPI('/products', { method: 'GET' });
+      } catch (err) {
+        if (isNetworkOfflineError(err)) {
+          const cached = await getCachedProductsOffline(shopId || undefined);
+          if (Array.isArray(cached) && cached.length > 0) return cached;
+        }
+        throw err;
+      }
       if (!Array.isArray(res)) return res;
       const meta = getLocalProductMeta();
       const mapped = res.map((p: any) => {
@@ -345,6 +365,9 @@ export const api = {
         };
       });
       _productsCache = { data: mapped, timestamp: now, shopId };
+      if (shopId && mapped.length > 0) {
+        cacheProductsOffline(mapped, shopId).catch(() => {});
+      }
       return mapped;
     },
     create: (data: any) => {
@@ -422,7 +445,30 @@ export const api = {
     }
   },
   customers: {
-    list: (params?: { phone?: string }) => fetchAPI('/customers' + (params?.phone ? `?phone=${encodeURIComponent(params.phone)}` : ''), { method: 'GET' }),
+    list: async (params?: { phone?: string }) => {
+      const sid = getShopId();
+      const cacheKey = sid ? `customers_cache__${sid}` : null;
+      try {
+        const res = await fetchAPI('/customers' + (params?.phone ? `?phone=${encodeURIComponent(params.phone)}` : ''), { method: 'GET' });
+        if (!params?.phone && Array.isArray(res) && sid && cacheKey) {
+          idbSet(cacheKey, res).catch(() => {});
+          setShopJson('pos_customers_cache', res, sid);
+        }
+        return res;
+      } catch (err) {
+        if (isNetworkOfflineError(err) && sid && cacheKey) {
+          const cached = (await idbGet<any[]>(cacheKey)) || getShopJson<any[]>('pos_customers_cache', [], sid);
+          if (Array.isArray(cached) && cached.length > 0) {
+            if (params?.phone) {
+              const target = String(params.phone).replace(/\D/g, '').slice(-10);
+              return cached.filter((c) => String(c?.phone || '').replace(/\D/g, '').includes(target));
+            }
+            return cached;
+          }
+        }
+        throw err;
+      }
+    },
     create: (data: any) => fetchAPI('/customers', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: string, data: any) => fetchAPI(`/customers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
     delete: async (id: string, itemData?: any) => {
@@ -434,10 +480,10 @@ export const api = {
     getLedger: (id: string) => fetchAPI(`/customers/${id}/ledger`, { method: 'GET' })
   },
   staff: {
-    list: () => fetchAPI('/staff', { method: 'GET' }),
-    remove: (uid: string) => fetchAPI(`/staff/${uid}`, { method: 'DELETE' }),
+    list: () => fetchAPI('/staff', { method: 'GET', timeoutMs: 45000 }),
+    remove: (uid: string) => fetchAPI(`/staff/${uid}`, { method: 'DELETE', timeoutMs: 45000 }),
     updatePermissions: (uid: string, permissions: string[]) => 
-      fetchAPI(`/staff/${uid}/permissions`, { method: 'PUT', body: JSON.stringify({ permissions }) })
+      fetchAPI(`/staff/${uid}/permissions`, { method: 'PUT', body: JSON.stringify({ permissions }), timeoutMs: 45000 })
   },
   suppliers: {
     list: () => fetchAPI('/suppliers', { method: 'GET' }),
@@ -461,6 +507,8 @@ export const api = {
   transactions: {
     list: async (params?: { all?: boolean; month?: string; startDate?: string; endDate?: string; limit?: number }) => {
       let list: any[] = [];
+      const sid = getShopId();
+      const txCacheKey = sid ? `tx_cache__${sid}` : null;
       try {
         const queryParts: string[] = [];
         if (params?.all) queryParts.push('all=true');
@@ -471,14 +519,24 @@ export const api = {
         const queryString = queryParts.length ? `?${queryParts.join('&')}` : '';
 
         const res = await fetchAPI(`/transactions${queryString}`, { method: 'GET' });
-        if (Array.isArray(res)) list = res;
+        if (Array.isArray(res)) {
+          list = res;
+          if (txCacheKey && !params?.month && !params?.startDate && !params?.endDate) {
+            idbSet(txCacheKey, res.slice(0, 300)).catch(() => {});
+          }
+        }
       } catch (e) {
-        console.warn('Failed to fetch server transactions:', e);
+        console.warn('Failed to fetch server transactions, loading offline cache:', e);
+        if (txCacheKey) {
+          const cached = await idbGet<any[]>(txCacheKey).catch(() => null);
+          if (Array.isArray(cached) && cached.length > 0) {
+            list = [...cached];
+          }
+        }
       }
       // Always merge in-flight + pending offline bills from localStorage so they are immediately visible
       const offline = getOfflineQueue();
       const existingIds = new Set(list.map((t: any) => t.id));
-      const sid = getShopId();
       for (const item of _inFlightTransactions.values()) {
         if (item && item.id && (!item.shopId || item.shopId === sid) && !existingIds.has(item.id)) {
           list.unshift(item);
@@ -542,25 +600,44 @@ export const api = {
     }
   },
   staffMembers: {
-    list: () => fetchAPI('/staff-members', { method: 'GET' }),
-    create: (data: any) => fetchAPI('/staff-members', { method: 'POST', body: JSON.stringify(data) }),
-    update: (id: string, data: any) => fetchAPI(`/staff-members/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
-    delete: (id: string) => fetchAPI(`/staff-members/${id}`, { method: 'DELETE' })
+    list: () => fetchAPI('/staff-members', { method: 'GET', timeoutMs: 45000 }),
+    create: (data: any) => fetchAPI('/staff-members', { method: 'POST', body: JSON.stringify(data), timeoutMs: 45000 }),
+    update: (id: string, data: any) => fetchAPI(`/staff-members/${id}`, { method: 'PUT', body: JSON.stringify(data), timeoutMs: 45000 }),
+    delete: (id: string) => fetchAPI(`/staff-members/${id}`, { method: 'DELETE', timeoutMs: 45000 })
   },
   staffAttendance: {
-    list: (params?: { month?: string; date?: string; staffId?: string }) => {
-      const q = new URLSearchParams(params as any).toString();
-      return fetchAPI('/staff-attendance' + (q ? `?${q}` : ''), { method: 'GET' });
+    list: (params?: { month?: string; date?: string; staffId?: string; mine?: boolean }) => {
+      const q = new URLSearchParams(
+        Object.entries(params || {})
+          .filter(([, v]) => v !== undefined && v !== null)
+          .map(([k, v]) => [k, String(v)])
+      ).toString();
+      return fetchAPI('/staff-attendance' + (q ? `?${q}` : ''), { method: 'GET', timeoutMs: 45000 });
     },
-    mark: (records: any) => fetchAPI('/staff-attendance', { method: 'POST', body: JSON.stringify(records) })
+    mark: (records: any) => fetchAPI('/staff-attendance', { method: 'POST', body: JSON.stringify(records), timeoutMs: 45000 }),
+    getConfig: () => fetchAPI('/staff-attendance/config', { method: 'GET', timeoutMs: 45000 }),
+    saveConfig: (data: {
+      latitude: number;
+      longitude: number;
+      radiusMeters?: number;
+      addressLabel?: string;
+      regenerateQr?: boolean;
+    }) => fetchAPI('/staff-attendance/config', { method: 'PUT', body: JSON.stringify(data), timeoutMs: 45000 }),
+    qrCheckin: (data: {
+      qrCode: string;
+      latitude: number;
+      longitude: number;
+      accuracy?: number | null;
+      notes?: string;
+    }) => fetchAPI('/staff-attendance/qr-checkin', { method: 'POST', body: JSON.stringify(data), timeoutMs: 45000 })
   },
   staffSalary: {
     list: (params?: { staffId?: string; monthYear?: string }) => {
       const q = new URLSearchParams(params as any).toString();
-      return fetchAPI('/staff-salary-payments' + (q ? `?${q}` : ''), { method: 'GET' });
+      return fetchAPI('/staff-salary-payments' + (q ? `?${q}` : ''), { method: 'GET', timeoutMs: 45000 });
     },
-    create: (data: any) => fetchAPI('/staff-salary-payments', { method: 'POST', body: JSON.stringify(data) }),
-    delete: (id: string) => fetchAPI(`/staff-salary-payments/${id}`, { method: 'DELETE' })
+    create: (data: any) => fetchAPI('/staff-salary-payments', { method: 'POST', body: JSON.stringify(data), timeoutMs: 45000 }),
+    delete: (id: string) => fetchAPI(`/staff-salary-payments/${id}`, { method: 'DELETE', timeoutMs: 45000 })
   },
   recycleBin: {
     list: async () => {
@@ -602,12 +679,40 @@ export const api = {
     }
   },
   expenses: {
-    list: () => fetchAPI('/expenses', { method: 'GET' }),
+    list: async () => {
+      const sid = getShopId();
+      const key = sid ? `expenses_cache__${sid}` : null;
+      try {
+        const res = await fetchAPI('/expenses', { method: 'GET' });
+        if (Array.isArray(res) && key) idbSet(key, res).catch(() => {});
+        return res;
+      } catch (err) {
+        if (isNetworkOfflineError(err) && key) {
+          const cached = await idbGet<any[]>(key).catch(() => null);
+          if (Array.isArray(cached)) return cached;
+        }
+        throw err;
+      }
+    },
     create: (data: any) => fetchAPI('/expenses', { method: 'POST', body: JSON.stringify(data) }),
     delete: (id: string) => fetchAPI(`/expenses/${id}`, { method: 'DELETE' })
   },
   udhar: {
-    list: () => fetchAPI('/udhar', { method: 'GET' }),
+    list: async () => {
+      const sid = getShopId();
+      const key = sid ? `udhar_cache__${sid}` : null;
+      try {
+        const res = await fetchAPI('/udhar', { method: 'GET' });
+        if (Array.isArray(res) && key) idbSet(key, res).catch(() => {});
+        return res;
+      } catch (err) {
+        if (isNetworkOfflineError(err) && key) {
+          const cached = await idbGet<any[]>(key).catch(() => null);
+          if (Array.isArray(cached)) return cached;
+        }
+        throw err;
+      }
+    },
     create: (data: any) => fetchAPI('/udhar', { method: 'POST', body: JSON.stringify(data) })
   },
   shops: {

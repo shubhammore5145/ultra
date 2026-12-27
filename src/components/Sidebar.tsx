@@ -4,7 +4,7 @@ import {
   FileText, Settings, ArrowLeftRight, Wallet,
   HelpCircle, ClipboardList, LogOut, X, Barcode, Bell,
   Receipt, TrendingUp, UserCheck, Trash2, Menu, RotateCcw,
-  PanelLeftClose, BookOpen
+  PanelLeftClose, BookOpen, Download, Calculator, QrCode
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { hasPermission } from '../lib/permissions';
@@ -12,6 +12,7 @@ import { hasPermission } from '../lib/permissions';
 const navItems = [
   { name: 'Dashboard', href: '/', icon: LayoutDashboard, permissionKey: 'dashboard', roles: ['admin'], color: 'text-indigo-500' },
   { name: 'POS Billing', href: '/pos', icon: ShoppingCart, permissionKey: 'pos', roles: ['admin', 'cashier'], color: 'text-emerald-500' },
+  { name: 'QR Attendance', href: '/attendance', icon: QrCode, permissionKey: 'attendance', roles: ['admin', 'cashier'], color: 'text-emerald-600' },
   { name: 'Bill Store', href: '/bill-store', icon: Receipt, permissionKey: 'bill_store', roles: ['admin', 'cashier'], color: 'text-teal-500' },
   { name: 'Sales Return', href: '/sales-return', icon: RotateCcw, permissionKey: 'pos', roles: ['admin', 'cashier'], color: 'text-amber-500' },
   { name: 'Products', href: '/products', icon: Package, permissionKey: 'products', roles: ['admin', 'cashier'], color: 'text-blue-500' },
@@ -23,6 +24,7 @@ const navItems = [
   { name: 'Digital Analytics', href: '/analytics', icon: TrendingUp, permissionKey: 'analytics', roles: ['admin'], color: 'text-emerald-600' },
   { name: 'Purchases', href: '/purchases', icon: ArrowLeftRight, permissionKey: 'purchases', roles: ['admin'], color: 'text-orange-500' },
   { name: 'Expenses', href: '/expenses', icon: Wallet, permissionKey: 'expenses', roles: ['admin'], color: 'text-amber-500' },
+  { name: 'Cash Calculator', href: '/calculator', icon: Calculator, permissionKey: 'calculator', roles: ['admin', 'cashier'], color: 'text-emerald-600' },
   { name: 'Reports', href: '/reports', icon: FileText, permissionKey: 'reports', roles: ['admin'], color: 'text-indigo-400' },
   { name: 'Recycle Bin', href: '/recycle-bin', icon: Trash2, permissionKey: 'recycle_bin', roles: ['admin'], color: 'text-rose-500' },
   { name: 'Notifications', href: '/notifications', icon: Bell, permissionKey: 'notifications', roles: ['admin', 'cashier'], color: 'text-amber-500' },
@@ -32,11 +34,17 @@ const navItems = [
 ];
 
 /** Desktop Sidebar */
-export function Sidebar({ onCollapse, unreadNotifs = 0 }: { onCollapse?: () => void; unreadNotifs?: number }) {
+export function Sidebar({
+  onCollapse,
+  unreadNotifs = 0
+}: {
+  onCollapse?: () => void;
+  unreadNotifs?: number;
+}) {
   const { userData, shopData, logout } = useAuth();
   const filteredNav = navItems.filter(item => {
     if (userData?.role === 'admin') return true;
-    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide') return true;
+    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide' || item.permissionKey === 'calculator' || item.permissionKey === 'attendance') return true;
     return hasPermission(userData, item.permissionKey);
   });
 
@@ -118,6 +126,7 @@ export function MobileBottomNav({ onOpenMore }: { onOpenMore?: () => void }) {
   const primaryTabs = [
     ...(userRole === 'admin' ? [{ name: 'Home', href: '/', icon: LayoutDashboard }] : []),
     ...(hasPermission(userData, 'pos') ? [{ name: 'POS', href: '/pos', icon: ShoppingCart }] : []),
+    ...(userRole !== 'admin' ? [{ name: 'Attend', href: '/attendance', icon: QrCode }] : []),
     ...(hasPermission(userData, 'products') ? [{ name: 'Products', href: '/products', icon: Package }] : []),
     ...(hasPermission(userData, 'udhar') ? [{ name: 'Udhar', href: '/udhar', icon: CreditCard }] : []),
   ].slice(0, 4);
@@ -165,16 +174,18 @@ export function MobileBottomNav({ onOpenMore }: { onOpenMore?: () => void }) {
 export function MobileMoreMenu({ 
   isOpen, 
   onClose,
-  unreadNotifs = 0
+  unreadNotifs = 0,
+  onOpenInstallModal
 }: { 
   isOpen: boolean; 
   onClose: () => void;
   unreadNotifs?: number;
+  onOpenInstallModal?: () => void;
 }) {
   const { userData, shopData, logout } = useAuth();
   const allItems = navItems.filter(item => {
     if (userData?.role === 'admin') return true;
-    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide') return true;
+    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide' || item.permissionKey === 'calculator' || item.permissionKey === 'attendance') return true;
     return hasPermission(userData, item.permissionKey);
   });
 
@@ -233,8 +244,18 @@ export function MobileMoreMenu({
           })}
         </nav>
 
-        {/* Logout */}
-        <div className="border-t border-border p-3">
+        {/* Install & Logout */}
+        <div className="border-t border-border p-3 space-y-2">
+          {onOpenInstallModal && (
+            <button
+              type="button"
+              onClick={() => { onClose(); onOpenInstallModal(); }}
+              className="flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-bold bg-[#0C831F] hover:bg-emerald-700 text-white transition-colors shadow-xs cursor-pointer"
+            >
+              <Download className="h-4 w-4" />
+              <span>Install Mobile App</span>
+            </button>
+          )}
           <button
             onClick={() => { logout(); onClose(); }}
             className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted-foreground hover:bg-red-500/10 hover:text-red-500 transition-colors"

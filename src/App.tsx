@@ -30,6 +30,8 @@ const StaffManagement = lazy(() => import('./pages/StaffManagement'));
 const SuperAdmin = lazy(() => import('./pages/SuperAdmin'));
 const SalesReturn = lazy(() => import('./pages/SalesReturn'));
 const FeaturesGuide = lazy(() => import('./pages/FeaturesGuide'));
+const CashCalculator = lazy(() => import('./pages/CashCalculator'));
+const Attendance = lazy(() => import('./pages/Attendance'));
 
 // Clean loading placeholder during code-split bundle fetching
 function PageFallback() {
@@ -80,11 +82,13 @@ function App() {
 
                   {/* Management & Administration */}
                   <Route path="/staff" element={<ProtectedRoute requiredPermission="staff"><StaffManagement /></ProtectedRoute>} />
+                  <Route path="/attendance" element={<ProtectedRoute requiredPermission="attendance"><Attendance /></ProtectedRoute>} />
                   <Route path="/recycle-bin" element={<ProtectedRoute requiredPermission="recycle_bin"><RecycleBin /></ProtectedRoute>} />
                   <Route path="/settings" element={<ProtectedRoute requiredPermission="settings"><Settings /></ProtectedRoute>} />
                   <Route path="/upgrade" element={<Navigate to="/pos" replace />} />
 
                   {/* Common Utilities */}
+                  <Route path="/calculator" element={<CashCalculator />} />
                   <Route path="/notifications" element={<Notifications />} />
                   <Route path="/guide" element={<FeaturesGuide />} />
                   <Route path="/support" element={<Support />} />

@@ -15,6 +15,12 @@ export default function RecycleBin() {
   const [activeTab, setActiveTab] = useState<'products' | 'transactions' | 'customers'>('products');
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  useEffect(() => {
+    if (!statusMessage) return;
+    const t = setTimeout(() => setStatusMessage(null), 4500);
+    return () => clearTimeout(t);
+  }, [statusMessage]);
+
   const fetchDeletedItems = async () => {
     setLoading(true);
     try {
@@ -130,15 +136,22 @@ export default function RecycleBin() {
 
       {/* Alert Banner */}
       {statusMessage && (
-        <div className={`p-3 rounded-xl border flex items-center justify-between text-xs font-semibold ${
+        <div className={`relative overflow-hidden p-3 pb-3.5 rounded-xl border flex items-center justify-between text-xs font-semibold ${
           statusMessage.type === 'success' 
             ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-500/40 text-emerald-800 dark:text-emerald-200' 
             : 'bg-rose-50 dark:bg-rose-950/30 border-rose-500/40 text-rose-800 dark:text-rose-200'
         }`}>
           <span>{statusMessage.text}</span>
-          <Button variant="ghost" size="sm" onClick={() => setStatusMessage(null)} className="h-6 text-[10px]">
+          <Button variant="ghost" size="sm" onClick={() => setStatusMessage(null)} className="h-6 text-[10px] cursor-pointer">
             Dismiss
           </Button>
+          <div className="toast-countdown-track">
+            <div
+              key={statusMessage.text}
+              className={`toast-countdown-fill ${statusMessage.type === 'success' ? 'bg-emerald-500' : 'bg-rose-500'}`}
+              style={{ animationDuration: '4.5s' }}
+            />
+          </div>
         </div>
       )}
 

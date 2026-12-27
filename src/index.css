@@ -240,3 +240,35 @@
     print-color-adjust: exact !important;
   }
 }
+
+/* Auto-dismiss notification countdown progress bar */
+@keyframes toastShrink {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+.toast-countdown-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.toast-countdown-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  animation-name: toastShrink;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  animation-duration: 4s;
+}
+
+.toast-pause-host:hover .toast-countdown-fill,
+.toast-pause-host:focus-within .toast-countdown-fill {
+  animation-play-state: paused;
+}

@@ -207,15 +207,50 @@ export function hasPermission(userData: UserData | null | undefined, permissionK
   // 1. Admin always has access to everything
   if (userData.role === 'admin') return true;
 
-  // 2. Notifications and Support are accessible to all logged in users
-  if (permissionKey === 'notifications' || permissionKey === 'support') return true;
+  // 2. Common tools and staff QR attendance are accessible to all logged in users
+  if (
+    permissionKey === 'notifications' ||
+    permissionKey === 'support' ||
+    permissionKey === 'attendance' ||
+    permissionKey === 'guide' ||
+    permissionKey === 'calculator'
+  ) {
+    return true;
+  }
 
-  // 3. Custom assigned permissions
+  // 3. Respect explicit empty/custom permissions saved by Admin
+  if (userData.permissionsConfigured) {
+    return Array.isArray(userData.permissions) && userData.permissions.includes(permissionKey);
+  }
+
+  // 4. Custom assigned permissions (legacy docs without permissionsConfigured flag)
   if (Array.isArray(userData.permissions) && userData.permissions.length > 0) {
     return userData.permissions.includes(permissionKey);
   }
 
-  // 4. Fallback for unconfigured cashier / staff accounts
+  // 5. Fallback for unconfigured cashier / staff accounts
   const def = APP_PERMISSIONS.find(p => p.id === permissionKey);
   return def ? def.defaultCashier : false;
+}
+
+export function getDefaultLandingRoute(userData: UserData | null | undefined): string {
+  if (!userData) return '/login';
+  if (userData.role === 'admin') return '/';
+
+  const candidates: Array<{ key: string; route: string }> = [
+    { key: 'pos', route: '/pos' },
+    { key: 'bill_store', route: '/bill-store' },
+    { key: 'products', route: '/products' },
+    { key: 'customers', route: '/customers' },
+    { key: 'udhar', route: '/udhar' },
+    { key: 'inventory_ai', route: '/inventory' },
+    { key: 'barcode_print', route: '/barcode-print' },
+    { key: 'purchases', route: '/purchases' },
+    { key: 'expenses', route: '/expenses' },
+    { key: 'reports', route: '/reports' },
+    { key: 'analytics', route: '/analytics' },
+  ];
+
+  const match = candidates.find(c => hasPermission(userData, c.key));
+  return match ? match.route : '/attendance';
 }

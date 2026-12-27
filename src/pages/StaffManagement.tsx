@@ -1,27 +1,33 @@
 import { useState, useEffect, useMemo } from 'react';
-import { 
-  Users, Calendar, Trash2, Edit, Printer, 
+import { useNavigate } from 'react-router-dom';
+import {
+  Users, Calendar, Trash2, Edit, Printer,
   UserPlus, Banknote, Check, X, Loader2,
-  Shield, ShieldCheck, Key, Lock, CheckSquare, Sparkles
+  ShieldCheck, Key, Lock, Eye, EyeOff, MapPin, QrCode, CheckCircle2
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
+import { APP_PERMISSIONS, STAFF_ROLE_PRESETS } from '../lib/permissions';
+import { getIstDateKey } from '../lib/attendanceGeo';
+import { ShopAttendanceQrPanel } from '../components/staff/ShopAttendanceQrPanel';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import type { StaffMember, StaffAttendance, StaffSalaryPayment } from '../types';
 
 export default function StaffManagement() {
-  const { shopData } = useAuth();
+  const { shopData, userData } = useAuth();
+  const navigate = useNavigate();
+  const isAdmin = userData?.role === 'admin';
   const [activeTab, setActiveTab] = useState<'directory' | 'attendance' | 'salary' | 'permissions'>('directory');
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [attendanceList, setAttendanceList] = useState<StaffAttendance[]>([]);
   const [paymentsList, setPaymentsList] = useState<StaffSalaryPayment[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Date selectors
-  const [attendanceDate, setAttendanceDate] = useState<string>(new Date().toISOString().slice(0, 10));
-  const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7));
+  // Date selectors (IST aligned)
+  const [attendanceDate, setAttendanceDate] = useState<string>(() => getIstDateKey());
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getIstDateKey().slice(0, 7));
 
   // Modals state
   const [showAddStaffModal, setShowAddStaffModal] = useState(false);
@@ -32,17 +38,28 @@ export default function StaffManagement() {
     suggestedAmount?: number;
   } | null>(null);
 
-  // Form State for Add/Edit Staff
+  const defaultCashierPerms = useMemo(
+    () => STAFF_ROLE_PRESETS.find(p => p.id === 'cashier')?.permissions || ['pos', 'bill_store', 'customers'],
+    []
+  );
+
+  // Form State for Add/Edit Staff (Includes Login Credentials + Permissions)
   const [staffForm, setStaffForm] = useState({
     name: '',
     phone: '',
-    role: 'Helper',
+    role: 'Cashier',
     salaryType: 'monthly',
     salary: '',
-    joinDate: new Date().toISOString().slice(0, 10),
+    joinDate: getIstDateKey(),
     address: '',
-    status: 'active'
+    status: 'active',
+    enableLogin: true,
+    loginId: '',
+    password: '',
+    permissions: ['pos', 'bill_store', 'customers'] as string[]
   });
+  const [showPassword, setShowPassword] = useState(false);
+  const [savingStaff, setSavingStaff] = useState(false);
 
   // Form State for Payout / Advance
   const [paymentForm, setPaymentForm] = useState({
@@ -53,7 +70,7 @@ export default function StaffManagement() {
   });
 
   // Daily attendance state (key = staffId, value = status)
-  const [dailyAttendanceState, setDailyAttendanceState] = useState<Record<string, { status: string; notes: string }>>({});
+  const [dailyAttendanceState, setDailyAttendanceState] = useState<Record<string, { status: string; notes: string; record?: StaffAttendance }>>({});
 
   const fetchAllData = async () => {
     setLoading(true);
@@ -80,26 +97,85 @@ export default function StaffManagement() {
   // Sync daily attendance for selected date
   useEffect(() => {
     const recordsForDate = attendanceList.filter(a => a.date === attendanceDate);
-    const map: Record<string, { status: string; notes: string }> = {};
+    const map: Record<string, { status: string; notes: string; record?: StaffAttendance }> = {};
 
     staffList.forEach(s => {
       const found = recordsForDate.find(r => r.staffId === s.id);
       map[s.id] = {
         status: found?.status || 'present',
-        notes: found?.notes || ''
+        notes: found?.notes || '',
+        record: found
       };
     });
 
     setDailyAttendanceState(map);
   }, [attendanceDate, attendanceList, staffList]);
 
+  const resetStaffModalForm = () => {
+    setShowPassword(false);
+    setStaffForm({
+      name: '',
+      phone: '',
+      role: 'Cashier',
+      salaryType: 'monthly',
+      salary: '',
+      joinDate: getIstDateKey(),
+      address: '',
+      status: 'active',
+      enableLogin: true,
+      loginId: '',
+      password: '',
+      permissions: [...defaultCashierPerms]
+    });
+  };
+
+  const openEditStaffModal = (staff: StaffMember) => {
+    setEditingStaff(staff);
+    setShowPassword(false);
+    const existingPerms = Array.isArray(staff.permissions) && (staff.permissions.length > 0 || staff.permissionsConfigured)
+      ? [...staff.permissions]
+      : [...defaultCashierPerms];
+    setStaffForm({
+      name: staff.name,
+      phone: staff.phone || '',
+      role: staff.role,
+      salaryType: staff.salaryType,
+      salary: staff.salary?.toString() || '',
+      joinDate: staff.joinDate || getIstDateKey(),
+      address: staff.address || '',
+      status: staff.status,
+      enableLogin: Boolean(staff.loginId || staff.uid),
+      loginId: staff.loginId || '',
+      password: '',
+      permissions: existingPerms
+    });
+    setShowAddStaffModal(true);
+  };
+
   // Add / Edit Staff Handler
   const handleSaveStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!staffForm.name.trim()) return alert('Please enter staff name.');
 
+    const cleanLoginId = staffForm.loginId.trim().toLowerCase();
+    const cleanPass = staffForm.password.trim();
+
+    if (isAdmin && staffForm.enableLogin) {
+      if (!cleanLoginId || cleanLoginId.length < 3 || /\s/.test(cleanLoginId)) {
+        return alert('Please enter a valid Login ID (minimum 3 characters, no spaces).');
+      }
+      const needsPassword = !editingStaff || (!editingStaff.uid && !editingStaff.loginId);
+      if (needsPassword && cleanPass.length < 4) {
+        return alert('Please set a Password (minimum 4 characters) for staff login.');
+      }
+      if (cleanPass && cleanPass.length < 4) {
+        return alert('Password must be at least 4 characters.');
+      }
+    }
+
+    setSavingStaff(true);
     try {
-      const payload = {
+      const payload: Record<string, any> = {
         name: staffForm.name.trim(),
         phone: staffForm.phone.trim(),
         role: staffForm.role,
@@ -110,6 +186,17 @@ export default function StaffManagement() {
         status: staffForm.status
       };
 
+      if (isAdmin) {
+        payload.permissions = staffForm.permissions;
+        if (staffForm.enableLogin) {
+          payload.createLogin = true;
+          payload.loginId = cleanLoginId;
+          if (cleanPass) {
+            payload.password = cleanPass;
+          }
+        }
+      }
+
       if (editingStaff) {
         await api.staffMembers.update(editingStaff.id, payload);
       } else {
@@ -118,19 +205,12 @@ export default function StaffManagement() {
 
       setShowAddStaffModal(false);
       setEditingStaff(null);
-      setStaffForm({
-        name: '',
-        phone: '',
-        role: 'Helper',
-        salaryType: 'monthly',
-        salary: '',
-        joinDate: new Date().toISOString().slice(0, 10),
-        address: '',
-        status: 'active'
-      });
+      resetStaffModalForm();
       await fetchAllData();
     } catch (err: any) {
       alert('Error: ' + (err.message || 'Failed to save staff member'));
+    } finally {
+      setSavingStaff(false);
     }
   };
 
@@ -148,9 +228,13 @@ export default function StaffManagement() {
 
   // Mark all present for today
   const handleMarkAllPresent = () => {
-    const updated: Record<string, { status: string; notes: string }> = {};
+    const updated: Record<string, { status: string; notes: string; record?: StaffAttendance }> = {};
     staffList.forEach(s => {
-      updated[s.id] = { status: 'present', notes: dailyAttendanceState[s.id]?.notes || '' };
+      updated[s.id] = {
+        status: 'present',
+        notes: dailyAttendanceState[s.id]?.notes || '',
+        record: dailyAttendanceState[s.id]?.record
+      };
     });
     setDailyAttendanceState(updated);
   };
@@ -329,49 +413,41 @@ export default function StaffManagement() {
     return result;
   }, [staffList, attendanceList, paymentsList]);
 
-  const ALL_PERMISSIONS = [
-    { id: 'pos_billing', label: 'POS Counter Billing', desc: 'Create bills, scan items & collect payments' },
-    { id: 'apply_discounts', label: 'Apply Discounts', desc: 'Allow applying custom bill & item level discounts' },
-    { id: 'cancel_bills', label: 'Cancel / Delete Bills', desc: 'Allow cancelling bills and moving to recycle bin' },
-    { id: 'inventory_edit', label: 'Edit Inventory & Prices', desc: 'Add new products and modify inventory stock levels' },
-    { id: 'view_cost_profit', label: 'View Cost Price & Profit', desc: 'View confidential supplier costs and profit reports' },
-    { id: 'purchase_entry', label: 'Purchase Bill Stock-In', desc: 'Record wholesaler purchases and stock inward' },
-    { id: 'customer_udhar', label: 'Customer Udhar / Khata', desc: 'Manage customer credit ledger and record settlements' },
-    { id: 'staff_manage', label: 'Staff & Payroll Management', desc: 'Manage staff attendance, salaries, and security roles' },
-  ];
-
-  const ROLE_PRESETS: Record<string, string[]> = {
-    'Cashier': ['pos_billing'],
-    'Manager': ['pos_billing', 'apply_discounts', 'cancel_bills', 'inventory_edit', 'purchase_entry', 'customer_udhar'],
-    'Helper': ['inventory_edit'],
-    'Admin': ['pos_billing', 'apply_discounts', 'cancel_bills', 'inventory_edit', 'view_cost_profit', 'purchase_entry', 'customer_udhar', 'staff_manage']
-  };
-
   const [savingPermissionsStaffId, setSavingPermissionsStaffId] = useState<string | null>(null);
 
+  const resolveStaffPermissions = (staff: StaffMember): string[] => {
+    if (Array.isArray(staff.permissions) && (staff.permissions.length > 0 || staff.permissionsConfigured)) {
+      return staff.permissions;
+    }
+    return defaultCashierPerms;
+  };
+
   const handleTogglePermission = async (staff: StaffMember, permId: string) => {
-    const current = staff.permissions || (staff.role === 'Admin' ? ROLE_PRESETS['Admin'] : ROLE_PRESETS['Cashier']);
+    if (!isAdmin) return alert('Only Shop Admin can modify staff permissions.');
+    const current = resolveStaffPermissions(staff);
     const updated = current.includes(permId) ? current.filter(p => p !== permId) : [...current, permId];
-    
-    setStaffList(prev => prev.map(s => s.id === staff.id ? { ...s, permissions: updated } : s));
+
+    setStaffList(prev => prev.map(s => s.id === staff.id ? { ...s, permissions: updated, permissionsConfigured: true } : s));
     setSavingPermissionsStaffId(staff.id);
     try {
-      await api.staffMembers.update(staff.id, { ...staff, permissions: updated });
-    } catch (err) {
+      await api.staffMembers.update(staff.id, { permissions: updated });
+    } catch (err: any) {
       console.error('Failed to update permissions:', err);
+      alert(err?.message || 'Failed to update permissions.');
     } finally {
       setTimeout(() => setSavingPermissionsStaffId(null), 600);
     }
   };
 
-  const handleApplyPreset = async (staff: StaffMember, presetRole: string) => {
-    const perms = ROLE_PRESETS[presetRole] || [];
-    setStaffList(prev => prev.map(s => s.id === staff.id ? { ...s, permissions: perms } : s));
+  const handleApplyPreset = async (staff: StaffMember, presetPerms: string[]) => {
+    if (!isAdmin) return alert('Only Shop Admin can modify staff permissions.');
+    setStaffList(prev => prev.map(s => s.id === staff.id ? { ...s, permissions: presetPerms, permissionsConfigured: true } : s));
     setSavingPermissionsStaffId(staff.id);
     try {
-      await api.staffMembers.update(staff.id, { ...staff, permissions: perms });
-    } catch (err) {
+      await api.staffMembers.update(staff.id, { permissions: presetPerms });
+    } catch (err: any) {
       console.error('Failed to apply preset:', err);
+      alert(err?.message || 'Failed to apply preset.');
     } finally {
       setTimeout(() => setSavingPermissionsStaffId(null), 600);
     }
@@ -392,19 +468,18 @@ export default function StaffManagement() {
 
         <div className="flex items-center gap-2">
           <Button
+            variant="outline"
+            size="sm"
+            onClick={() => navigate('/attendance')}
+            className="text-xs font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+          >
+            <QrCode className="h-3.5 w-3.5 mr-1.5" /> Scan QR Attendance
+          </Button>
+          <Button
             size="sm"
             onClick={() => {
               setEditingStaff(null);
-              setStaffForm({
-                name: '',
-                phone: '',
-                role: 'Helper',
-                salaryType: 'monthly',
-                salary: '',
-                joinDate: new Date().toISOString().slice(0, 10),
-                address: '',
-                status: 'active'
-              });
+              resetStaffModalForm();
               setShowAddStaffModal(true);
             }}
             className="text-xs bg-primary hover:bg-primary/90 font-bold"
@@ -415,12 +490,12 @@ export default function StaffManagement() {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-2 border-b">
+      <div className="flex items-center gap-2 border-b overflow-x-auto">
         {[
           { id: 'directory', label: '👥 Staff Directory', count: staffList.length },
-          { id: 'attendance', label: '📅 Daily Attendance' },
+          { id: 'attendance', label: '📅 Daily Attendance & QR' },
           { id: 'salary', label: '💵 Salary & Advances' },
-          { id: 'permissions', label: '🛡️ Role Permissions (D-Mart Access)' }
+          ...(isAdmin ? [{ id: 'permissions', label: '🛡️ Login & Permissions' }] : [])
         ].map(tab => (
           <button
             key={tab.id}
@@ -476,10 +551,26 @@ export default function StaffManagement() {
                     </span>
                   </div>
 
-                  <div className="text-xs space-y-1 text-muted-foreground border-t pt-2">
+                  <div className="text-xs space-y-1.5 text-muted-foreground border-t pt-2">
                     <p>📞 Phone: <strong className="text-foreground font-mono">{staff.phone || '—'}</strong></p>
                     <p>💰 Salary: <strong className="text-emerald-600 dark:text-emerald-400 font-bold">₹{staff.salary}</strong> / {staff.salaryType === 'monthly' ? 'month' : 'day'}</p>
                     <p>📅 Joined: <strong className="text-foreground">{staff.joinDate || '—'}</strong></p>
+                    {isAdmin && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {staff.loginId ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20">
+                            <Key className="h-2.5 w-2.5" /> Login: {staff.loginId}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                            No Login ID
+                          </span>
+                        )}
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                          <ShieldCheck className="h-2.5 w-2.5" /> {resolveStaffPermissions(staff).length} modules
+                        </span>
+                      </div>
+                    )}
                     {staff.address && <p>🏠 Address: <span className="text-foreground">{staff.address}</span></p>}
                   </div>
 
@@ -487,23 +578,10 @@ export default function StaffManagement() {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => {
-                        setEditingStaff(staff);
-                        setStaffForm({
-                          name: staff.name,
-                          phone: staff.phone || '',
-                          role: staff.role,
-                          salaryType: staff.salaryType,
-                          salary: staff.salary?.toString() || '',
-                          joinDate: staff.joinDate || '',
-                          address: staff.address || '',
-                          status: staff.status
-                        });
-                        setShowAddStaffModal(true);
-                      }}
+                      onClick={() => openEditStaffModal(staff)}
                       className="h-7 text-xs"
                     >
-                      <Edit className="h-3 w-3 mr-1" /> Edit
+                      <Edit className="h-3 w-3 mr-1" /> {isAdmin ? 'Edit / Login & Access' : 'Edit'}
                     </Button>
                     <Button
                       variant="ghost"
@@ -524,6 +602,8 @@ export default function StaffManagement() {
       {/* TAB 2: DAILY ATTENDANCE */}
       {activeTab === 'attendance' && (
         <div className="space-y-4">
+          {isAdmin && <ShopAttendanceQrPanel shopName={shopData?.name} />}
+
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 rounded-xl border bg-card">
             <div className="flex items-center gap-3">
               <Label className="text-xs font-bold text-muted-foreground shrink-0">Attendance Date:</Label>
@@ -535,7 +615,7 @@ export default function StaffManagement() {
               />
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="outline"
                 size="sm"
@@ -557,12 +637,12 @@ export default function StaffManagement() {
           {staffList.length === 0 ? (
             <p className="text-xs text-muted-foreground text-center py-8">Please add staff members in the 'Staff Directory' first.</p>
           ) : (
-            <div className="rounded-2xl border bg-card overflow-hidden shadow-xs">
+            <div className="rounded-2xl border bg-card overflow-x-auto shadow-xs">
               <table className="w-full text-left text-xs">
                 <thead className="bg-muted text-muted-foreground uppercase text-[10px] font-bold border-b">
                   <tr>
                     <th className="px-4 py-3">Employee Name</th>
-                    <th className="px-4 py-3">Role</th>
+                    <th className="px-4 py-3">Role &amp; Check-In</th>
                     <th className="px-4 py-3">Attendance Status</th>
                     <th className="px-4 py-3">Notes</th>
                   </tr>
@@ -571,16 +651,31 @@ export default function StaffManagement() {
                   {staffList.map(staff => {
                     const currentStatus = dailyAttendanceState[staff.id]?.status || 'present';
                     const currentNotes = dailyAttendanceState[staff.id]?.notes || '';
+                    const attRec = dailyAttendanceState[staff.id]?.record;
 
                     return (
                       <tr key={staff.id} className="hover:bg-muted/30 transition-colors">
                         <td className="px-4 py-3">
                           <p className="font-bold text-foreground text-sm">{staff.name}</p>
-                          <p className="text-[10px] text-muted-foreground font-mono">{staff.phone || ''}</p>
+                          <p className="text-[10px] text-muted-foreground font-mono">
+                            {staff.loginId ? `ID: ${staff.loginId}` : (staff.phone || '')}
+                          </p>
                         </td>
 
-                        <td className="px-4 py-3 text-muted-foreground font-semibold">
-                          {staff.role}
+                        <td className="px-4 py-3 text-muted-foreground">
+                          <span className="font-semibold text-foreground block">{staff.role}</span>
+                          {attRec?.method === 'qr_gps' ? (
+                            <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                              <MapPin className="h-2.5 w-2.5" /> QR + GPS ({attRec.distanceMeters ?? 0}m)
+                              {attRec.checkInTime && (
+                                <span className="ml-1 font-mono">
+                                  • {new Date(attRec.checkInTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}
+                                </span>
+                              )}
+                            </span>
+                          ) : attRec ? (
+                            <span className="inline-block mt-1 text-[10px] text-muted-foreground">Manual Entry</span>
+                          ) : null}
                         </td>
 
                         <td className="px-4 py-3">
@@ -851,22 +946,22 @@ export default function StaffManagement() {
         </div>
       )}
 
-      {/* TAB 4: D-MART ROLE-BASED ACCESS & PERMISSIONS */}
-      {activeTab === 'permissions' && (
+      {/* TAB 4: UNIFIED ROLE-BASED ACCESS & LOGIN PERMISSIONS */}
+      {activeTab === 'permissions' && isAdmin && (
         <div className="space-y-6 animate-in fade-in duration-200">
           {/* Top Banner */}
           <div className="bg-gradient-to-r from-blue-600/10 via-primary/10 to-transparent border border-blue-500/20 rounded-2xl p-5 shadow-xs">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-                  <ShieldCheck className="h-5 w-5 text-primary" /> Enterprise Access Control & Staff Security
+                  <ShieldCheck className="h-5 w-5 text-primary" /> Staff App Login &amp; Module Access Control
                 </h3>
                 <p className="text-xs text-muted-foreground mt-1 max-w-2xl leading-relaxed">
-                  Assign precise permissions based on staff roles (Cashier, Manager, Helper). Safeguard sensitive data such as Cost Price, Profit margins, and Bill cancellation.
+                  Control exactly which pages &amp; features each staff member can open after logging in with their Login ID and Password. QR Attendance is always enabled for all staff.
                 </p>
               </div>
               <div className="flex items-center gap-2 text-xs bg-card border px-3 py-1.5 rounded-xl font-bold text-emerald-600 shadow-xs">
-                <Lock className="h-4 w-4" /> Role Security Active
+                <Lock className="h-4 w-4" /> Real-Time Login Enforcement
               </div>
             </div>
           </div>
@@ -876,12 +971,12 @@ export default function StaffManagement() {
             <div className="text-center py-12 border rounded-2xl bg-card text-muted-foreground">
               <Users className="h-10 w-10 mx-auto opacity-30 mb-2" />
               <p className="text-sm font-semibold">No staff members registered yet.</p>
-              <p className="text-xs mt-1">Add staff members using "+ Add New Staff" to configure access permissions.</p>
+              <p className="text-xs mt-1">Add staff members using "+ Add New Staff" to set their Login ID, Password and Permissions.</p>
             </div>
           ) : (
             <div className="grid gap-6">
               {staffList.map((staff) => {
-                const currentPerms = staff.permissions || (staff.role === 'Admin' ? ROLE_PRESETS['Admin'] : ROLE_PRESETS['Cashier']);
+                const currentPerms = resolveStaffPermissions(staff);
                 const isSaving = savingPermissionsStaffId === staff.id;
 
                 return (
@@ -893,11 +988,24 @@ export default function StaffManagement() {
                           {staff.name.charAt(0)}
                         </div>
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <h4 className="font-bold text-foreground text-base">{staff.name}</h4>
                             <span className="px-2 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider bg-muted text-muted-foreground">
                               {staff.role}
                             </span>
+                            {staff.loginId ? (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20">
+                                🔑 {staff.loginId}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openEditStaffModal(staff)}
+                                className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25"
+                              >
+                                + Set Login ID &amp; Password
+                              </button>
+                            )}
                             {isSaving && (
                               <span className="text-[11px] font-semibold text-emerald-600 flex items-center gap-1 animate-pulse">
                                 <Check className="h-3.5 w-3.5" /> Saved
@@ -905,57 +1013,34 @@ export default function StaffManagement() {
                             )}
                           </div>
                           <p className="text-xs text-muted-foreground mt-0.5">
-                            📞 {staff.phone || 'No phone'} • Status: <span className="font-semibold text-emerald-600 uppercase">{staff.status}</span>
+                            📞 {staff.phone || 'No phone'} • Allowed Modules: <strong>{currentPerms.length} / {APP_PERMISSIONS.length}</strong>
                           </p>
                         </div>
                       </div>
 
                       {/* Role Preset Quick Buttons */}
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-xs text-muted-foreground mr-1 font-semibold">Apply Preset:</span>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handleApplyPreset(staff, 'Cashier')}
-                          className="h-7 text-xs px-2.5 font-bold hover:bg-muted"
-                        >
-                          🛒 Cashier
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handleApplyPreset(staff, 'Manager')}
-                          className="h-7 text-xs px-2.5 font-bold hover:bg-muted"
-                        >
-                          👑 Manager
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handleApplyPreset(staff, 'Helper')}
-                          className="h-7 text-xs px-2.5 font-bold hover:bg-muted"
-                        >
-                          📦 Helper
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handleApplyPreset(staff, 'Admin')}
-                          className="h-7 text-xs px-2.5 font-bold text-primary hover:bg-primary/10"
-                        >
-                          🛡️ Full Admin
-                        </Button>
+                        <span className="text-xs text-muted-foreground mr-1 font-semibold">Preset:</span>
+                        {STAFF_ROLE_PRESETS.map((preset) => (
+                          <Button
+                            key={preset.id}
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleApplyPreset(staff, preset.permissions)}
+                            className="h-7 text-xs px-2.5 font-bold hover:bg-muted"
+                          >
+                            {preset.name.split(' (')[0]}
+                          </Button>
+                        ))}
                       </div>
                     </div>
 
                     {/* Permissions Grid */}
                     <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-                      {ALL_PERMISSIONS.map((perm) => {
+                      {APP_PERMISSIONS.map((perm) => {
                         const hasAccess = currentPerms.includes(perm.id);
+                        const Icon = perm.icon;
 
                         return (
                           <div
@@ -970,15 +1055,16 @@ export default function StaffManagement() {
                             <input
                               type="checkbox"
                               checked={hasAccess}
-                              onChange={() => {}} // handled by parent onClick
+                              onChange={() => {}}
                               className="mt-1 h-4 w-4 rounded text-primary focus:ring-primary cursor-pointer"
                             />
-                            <div className="space-y-0.5 select-none">
-                              <p className={`text-xs font-bold leading-tight ${hasAccess ? 'text-foreground' : 'text-muted-foreground'}`}>
-                                {perm.label}
+                            <div className="space-y-0.5 select-none min-w-0">
+                              <p className={`text-xs font-bold leading-tight flex items-center gap-1.5 ${hasAccess ? 'text-foreground' : 'text-muted-foreground'}`}>
+                                <Icon className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">{perm.name}</span>
                               </p>
                               <p className="text-[11px] text-muted-foreground leading-snug">
-                                {perm.desc}
+                                {perm.description}
                               </p>
                             </div>
                           </div>
@@ -995,118 +1081,297 @@ export default function StaffManagement() {
       </>
       )}
 
-      {/* Modal: Add/Edit Staff */}
+      {/* Modal: Add/Edit Staff (with Login Credentials + Module Permissions) */}
       {showAddStaffModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-md bg-card border rounded-2xl shadow-2xl p-6 space-y-4 animate-in zoom-in-95">
-            <div className="flex items-center justify-between border-b pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 animate-in fade-in duration-150">
+          <div className="w-full max-w-2xl max-h-[92vh] bg-card border rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95">
+            <div className="flex items-center justify-between border-b px-5 py-4 shrink-0 bg-muted/30">
               <h3 className="text-base font-bold text-foreground flex items-center gap-2">
                 <UserPlus className="h-5 w-5 text-primary" />
-                {editingStaff ? 'Edit Staff Member' : 'Add New Staff Member'}
+                {editingStaff ? 'Edit Staff Member, Login & Permissions' : 'Add New Staff Member (Login ID & Permissions)'}
               </h3>
               <Button variant="ghost" size="icon" onClick={() => setShowAddStaffModal(false)} className="h-8 w-8 rounded-full">
                 <X className="h-4 w-4" />
               </Button>
             </div>
 
-            <form onSubmit={handleSaveStaff} className="space-y-3 text-xs">
-              <div className="space-y-1">
-                <Label>Full Name *</Label>
-                <Input
-                  value={staffForm.name}
-                  onChange={(e) => setStaffForm(prev => ({ ...prev, name: e.target.value }))}
-                  placeholder="e.g. John Doe"
-                  required
-                />
+            <form onSubmit={handleSaveStaff} className="flex flex-col flex-1 min-h-0">
+              <div className="overflow-y-auto p-5 space-y-5 text-xs">
+                {/* 1. Basic Profile & Salary */}
+                <div className="space-y-3">
+                  <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground">
+                    1. Staff Profile &amp; Salary
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>Full Name *</Label>
+                      <Input
+                        value={staffForm.name}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, name: e.target.value }))}
+                        placeholder="e.g. Rahul Patil"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Phone Number</Label>
+                      <Input
+                        value={staffForm.phone}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, phone: e.target.value }))}
+                        placeholder="98xxxxxxxx"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="space-y-1">
+                      <Label>Role / Position</Label>
+                      <select
+                        value={staffForm.role}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, role: e.target.value }))}
+                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs h-9"
+                      >
+                        <option value="Cashier">Cashier</option>
+                        <option value="Helper">Helper / Store Assistant</option>
+                        <option value="Sales">Salesperson</option>
+                        <option value="Delivery">Delivery Person</option>
+                        <option value="Manager">Manager</option>
+                        <option value="Cleaner">Cleaning Staff</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Salary Type</Label>
+                      <select
+                        value={staffForm.salaryType}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, salaryType: e.target.value }))}
+                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs h-9"
+                      >
+                        <option value="monthly">Monthly</option>
+                        <option value="daily">Daily Wage</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Salary Amount (₹) *</Label>
+                      <Input
+                        type="number"
+                        value={staffForm.salary}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, salary: e.target.value }))}
+                        placeholder="e.g. 12000"
+                        className="h-9"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Status</Label>
+                      <select
+                        value={staffForm.status}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, status: e.target.value }))}
+                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs h-9"
+                      >
+                        <option value="active">Active</option>
+                        <option value="inactive">Inactive (Login Blocked)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>Join Date</Label>
+                      <Input
+                        type="date"
+                        value={staffForm.joinDate}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, joinDate: e.target.value }))}
+                        className="h-9"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Address (Optional)</Label>
+                      <Input
+                        value={staffForm.address}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, address: e.target.value }))}
+                        placeholder="Address or locality..."
+                        className="h-9"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Staff Login Credentials & Permissions (Admin Only) */}
+                {isAdmin && (
+                  <>
+                    <div className="rounded-xl border border-blue-500/25 bg-blue-500/5 p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-extrabold uppercase tracking-wider text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
+                            <Key className="h-3.5 w-3.5" /> 2. App Login ID &amp; Password
+                          </h4>
+                          <p className="text-[11px] text-muted-foreground mt-0.5">
+                            Staff can log in directly using this Login ID &amp; Password on the login screen.
+                          </p>
+                        </div>
+                        {!editingStaff?.uid && !editingStaff?.loginId && (
+                          <label className="flex items-center gap-1.5 cursor-pointer text-xs font-bold select-none">
+                            <input
+                              type="checkbox"
+                              checked={staffForm.enableLogin}
+                              onChange={(e) => setStaffForm(prev => ({ ...prev, enableLogin: e.target.checked }))}
+                              className="h-4 w-4 rounded text-primary"
+                            />
+                            Enable Login
+                          </label>
+                        )}
+                      </div>
+
+                      {staffForm.enableLogin && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                          <div className="space-y-1">
+                            <Label>Staff Login ID *</Label>
+                            <Input
+                              value={staffForm.loginId}
+                              onChange={(e) => setStaffForm(prev => ({ ...prev, loginId: e.target.value }))}
+                              placeholder="e.g. rahul01 or 9876543210"
+                              className="font-mono bg-background"
+                              required={staffForm.enableLogin}
+                            />
+                            <p className="text-[10px] text-muted-foreground">No spaces, min 3 chars (ID or Email).</p>
+                          </div>
+
+                          <div className="space-y-1">
+                            <Label>
+                              {editingStaff && (editingStaff.uid || editingStaff.loginId)
+                                ? 'Reset Password (Optional)'
+                                : 'Login Password *'}
+                            </Label>
+                            <div className="relative">
+                              <Input
+                                type={showPassword ? 'text' : 'password'}
+                                value={staffForm.password}
+                                onChange={(e) => setStaffForm(prev => ({ ...prev, password: e.target.value }))}
+                                placeholder={
+                                  editingStaff && (editingStaff.uid || editingStaff.loginId)
+                                    ? 'Leave blank to keep old password'
+                                    : 'Min 4 characters'
+                                }
+                                className="pr-9 bg-background"
+                                required={staffForm.enableLogin && !(editingStaff && (editingStaff.uid || editingStaff.loginId))}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowPassword(p => !p)}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                                title={showPassword ? 'Hide Password' : 'Show Password'}
+                              >
+                                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 3. Feature Permissions */}
+                    <div className="rounded-xl border bg-muted/20 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-extrabold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                            <ShieldCheck className="h-4 w-4 text-primary" />
+                            3. Give Permissions ({staffForm.permissions.length} selected)
+                          </h4>
+                          <p className="text-[11px] text-muted-foreground mt-0.5">
+                            Choose what this staff member can access. QR Attendance is automatically allowed for all staff.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setStaffForm(prev => ({ ...prev, permissions: APP_PERMISSIONS.map(p => p.id) }))}
+                            className="text-primary font-bold hover:underline"
+                          >
+                            Select All
+                          </button>
+                          <span className="text-muted-foreground">•</span>
+                          <button
+                            type="button"
+                            onClick={() => setStaffForm(prev => ({ ...prev, permissions: [] }))}
+                            className="text-muted-foreground font-semibold hover:underline"
+                          >
+                            Clear All
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Quick Presets */}
+                      <div className="flex flex-wrap gap-1.5">
+                        {STAFF_ROLE_PRESETS.map(preset => (
+                          <Button
+                            key={preset.id}
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setStaffForm(prev => ({ ...prev, permissions: [...preset.permissions] }))}
+                            className="h-7 text-[11px] font-bold bg-card"
+                          >
+                            ⚡ {preset.name} ({preset.permissions.length})
+                          </Button>
+                        ))}
+                      </div>
+
+                      {/* Permission Checkboxes */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                        {APP_PERMISSIONS.map(perm => {
+                          const isChecked = staffForm.permissions.includes(perm.id);
+                          const Icon = perm.icon;
+                          return (
+                            <div
+                              key={perm.id}
+                              onClick={() =>
+                                setStaffForm(prev => ({
+                                  ...prev,
+                                  permissions: isChecked
+                                    ? prev.permissions.filter(id => id !== perm.id)
+                                    : [...prev.permissions, perm.id]
+                                }))
+                              }
+                              className={`p-2.5 rounded-lg border cursor-pointer transition-all flex items-start gap-2 select-none ${
+                                isChecked
+                                  ? 'bg-primary/5 border-primary/40 shadow-2xs'
+                                  : 'bg-card border-border opacity-75 hover:opacity-100'
+                              }`}
+                            >
+                              <div
+                                className={`h-4 w-4 rounded mt-0.5 flex items-center justify-center shrink-0 border ${
+                                  isChecked ? 'bg-primary text-primary-foreground border-primary' : 'border-muted-foreground/40'
+                                }`}
+                              >
+                                {isChecked && <CheckCircle2 className="h-3 w-3" />}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="font-bold text-[11px] text-foreground flex items-center gap-1 truncate">
+                                  <Icon className={`h-3.5 w-3.5 shrink-0 ${isChecked ? 'text-primary' : 'text-muted-foreground'}`} />
+                                  {perm.name}
+                                </p>
+                                <p className="text-[10px] text-muted-foreground line-clamp-1">{perm.description}</p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label>Phone Number</Label>
-                  <Input
-                    value={staffForm.phone}
-                    onChange={(e) => setStaffForm(prev => ({ ...prev, phone: e.target.value }))}
-                    placeholder="98xxxxxxxx"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>Role / Position</Label>
-                  <select
-                    value={staffForm.role}
-                    onChange={(e) => setStaffForm(prev => ({ ...prev, role: e.target.value }))}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
-                  >
-                    <option value="Helper">Helper / Store Assistant</option>
-                    <option value="Cashier">Cashier</option>
-                    <option value="Sales">Salesperson</option>
-                    <option value="Delivery">Delivery Person</option>
-                    <option value="Manager">Manager</option>
-                    <option value="Cleaner">Cleaning Staff</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label>Salary Type</Label>
-                  <select
-                    value={staffForm.salaryType}
-                    onChange={(e) => setStaffForm(prev => ({ ...prev, salaryType: e.target.value }))}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
-                  >
-                    <option value="monthly">Monthly</option>
-                    <option value="daily">Daily Wage</option>
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <Label>Salary Amount (₹) *</Label>
-                  <Input
-                    type="number"
-                    value={staffForm.salary}
-                    onChange={(e) => setStaffForm(prev => ({ ...prev, salary: e.target.value }))}
-                    placeholder="e.g. 15000"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label>Join Date</Label>
-                  <Input
-                    type="date"
-                    value={staffForm.joinDate}
-                    onChange={(e) => setStaffForm(prev => ({ ...prev, joinDate: e.target.value }))}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label>Status</Label>
-                  <select
-                    value={staffForm.status}
-                    onChange={(e) => setStaffForm(prev => ({ ...prev, status: e.target.value }))}
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
-                  >
-                    <option value="active">Active</option>
-                    <option value="inactive">Inactive</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <Label>Address (Optional)</Label>
-                <Input
-                  value={staffForm.address}
-                  onChange={(e) => setStaffForm(prev => ({ ...prev, address: e.target.value }))}
-                  placeholder="Address or locality..."
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t">
+              <div className="flex justify-end gap-2 px-5 py-3.5 border-t bg-muted/20 shrink-0">
                 <Button type="button" variant="outline" onClick={() => setShowAddStaffModal(false)}>
                   Cancel
                 </Button>
-                <Button type="submit">
-                  {editingStaff ? 'Save Changes' : 'Add Staff Member'}
+                <Button type="submit" disabled={savingStaff} className="font-bold">
+                  {savingStaff ? (
+                    <><Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> Saving...</>
+                  ) : editingStaff ? (
+                    'Save Changes'
+                  ) : (
+                    'Add Staff & Create Login'
+                  )}
                 </Button>
               </div>
             </form>

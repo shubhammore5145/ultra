@@ -2,10 +2,13 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
+import { getDefaultLandingRoute } from '../lib/permissions';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
-import { Loader2, ArrowRight, Mail, CheckCircle2, X } from 'lucide-react';
+import { Loader2, ArrowRight, Mail, CheckCircle2, X, Smartphone } from 'lucide-react';
+import { usePwaInstall } from '../lib/pwaInstall';
+import { PwaInstallModal } from '../components/PwaInstallModal';
 import { 
   auth, 
   googleProvider,
@@ -20,6 +23,8 @@ export default function Login() {
   const [isLogin, setIsLogin] = useState(true);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const { canNativePrompt, isInstalled, promptInstall } = usePwaInstall();
   const [error, setError] = useState('');
   const [resetSuccessMessage, setResetSuccessMessage] = useState('');
   const navigate = useNavigate();
@@ -33,7 +38,7 @@ export default function Login() {
       localStorage.setItem('auth_token', directToken);
       api.auth.me().then(res => {
         login(directToken, res.user, res.shop);
-        navigate(res.user?.role === 'cashier' ? '/pos' : '/');
+        navigate(getDefaultLandingRoute(res.user));
       }).catch(err => {
         console.error('Super Admin impersonation failed:', err);
       });
@@ -98,31 +103,34 @@ export default function Login() {
         let authToken: string = '';
         let fbFailureReason: any = null;
 
-        // 1. Try Firebase Authentication first
-        try {
-          const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-          const fbUser = userCredential.user;
-          const idToken = await fbUser.getIdToken();
+        // 1. Try Firebase Authentication first (only when identifier looks like an email)
+        if (cleanEmail.includes('@')) {
+          try {
+            const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
+            const fbUser = userCredential.user;
+            const idToken = await fbUser.getIdToken();
 
-          // Sync with Database using verified Firebase ID Token
-          const res = await api.auth.firebaseSync({
-            idToken,
-            displayName: fbUser.displayName || name || cleanEmail.split('@')[0]
-          });
+            // Sync with Database using verified Firebase ID Token
+            const res = await api.auth.firebaseSync({
+              idToken,
+              displayName: fbUser.displayName || name || cleanEmail.split('@')[0]
+            });
 
-          authToken = res.token;
-          authUser = res.user;
-          authShop = res.shop;
-        } catch (fbErr: any) {
-          console.warn('Firebase login failed, attempting direct database login:', fbErr?.code || fbErr?.message);
-          fbFailureReason = fbErr;
+            authToken = res.token;
+            authUser = res.user;
+            authShop = res.shop;
+          } catch (fbErr: any) {
+            console.warn('Firebase login failed, attempting direct database login:', fbErr?.code || fbErr?.message);
+            fbFailureReason = fbErr;
+          }
         }
 
-        // 2. If Firebase login failed, use direct MongoDB backend login
+        // 2. Direct database login (supports both Admin Email AND Staff Login ID)
         if (!authToken) {
           try {
             const dbRes = await api.auth.login({
               email: cleanEmail,
+              loginId: cleanEmail,
               password
             });
             authToken = dbRes.token;
@@ -137,7 +145,7 @@ export default function Login() {
         }
 
         login(authToken, authUser, authShop);
-        navigate(authUser?.role === 'cashier' ? '/pos' : '/');
+        navigate(getDefaultLandingRoute(authUser));
       } else {
         // Sign Up Flow
         if (roleChoice === 'cashier' && !joinShopId.trim()) {
@@ -167,7 +175,7 @@ export default function Login() {
         });
 
         login(res.token, res.user, res.shop);
-        navigate(res.user?.role === 'cashier' ? '/pos' : '/');
+        navigate(getDefaultLandingRoute(res.user));
       }
     } catch (err: any) {
       console.error('Auth error:', err);
@@ -193,7 +201,7 @@ export default function Login() {
       });
 
       login(res.token, res.user, res.shop);
-      navigate(res.user?.role === 'cashier' ? '/pos' : '/');
+      navigate(getDefaultLandingRoute(res.user));
     } catch (err: any) {
       console.error('Google sign in error:', err);
       if (err.code === 'auth/popup-closed-by-user') {
@@ -392,11 +400,14 @@ export default function Login() {
               )}
 
               <div className="space-y-2">
-                <Label htmlFor="email" className="text-foreground font-medium">Email address</Label>
+                <Label htmlFor="email" className="text-foreground font-medium">
+                  {isLogin ? 'Email or Staff Login ID' : 'Email address'}
+                </Label>
                 <Input
                   id="email"
-                  type="email"
-                  placeholder="name@example.com"
+                  type={isLogin ? 'text' : 'email'}
+                  autoComplete="username"
+                  placeholder={isLogin ? 'name@example.com or staff login ID (e.g. rahul01)' : 'name@example.com'}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -448,7 +459,7 @@ export default function Login() {
             </Button>
           </form>
 
-          <div className="mt-8 text-center">
+          <div className="mt-8 text-center space-y-4">
             <p className="text-sm text-muted-foreground">
               {isLogin ? "Don't have an account?" : "Already have an account?"}{' '}
               <button
@@ -462,9 +473,28 @@ export default function Login() {
                 {isLogin ? 'Sign up now' : 'Sign in instead'}
               </button>
             </p>
+
+            {!isInstalled && (
+              <button
+                type="button"
+                onClick={async () => {
+                  if (canNativePrompt) {
+                    const res = await promptInstall();
+                    if (res === 'accepted') return;
+                  }
+                  setInstallModalOpen(true);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>Install MartGPT on Your Phone</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
+
+      <PwaInstallModal isOpen={installModalOpen} onClose={() => setInstallModalOpen(false)} />
 
       {/* FORGOT PASSWORD MODAL */}
       {showForgotModal && (

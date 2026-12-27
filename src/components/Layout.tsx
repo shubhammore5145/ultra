@@ -1,10 +1,13 @@
 import { useState, useEffect } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { Menu, LogOut, Bell, WifiOff, RefreshCw, Download, PanelLeftOpen, PanelLeftClose } from 'lucide-react';
+import { Menu, LogOut, Bell, WifiOff, RefreshCw, Download, PanelLeftOpen, PanelLeftClose, Calculator } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { api, getOfflineQueue, syncOfflineQueue } from '../lib/api';
 import { Sidebar, MobileBottomNav, MobileMoreMenu } from './Sidebar';
 import { ErrorBoundary } from './ErrorBoundary';
+import { usePwaInstall } from '../lib/pwaInstall';
+import { PwaInstallModal } from './PwaInstallModal';
+import { CashCalculatorModal } from './CashCalculatorModal';
 
 export default function Layout() {
   const { userData, shopData, logout } = useAuth();
@@ -13,7 +16,9 @@ export default function Layout() {
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [offlineCount, setOfflineCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [cashCalcOpen, setCashCalcOpen] = useState(false);
+  const { canNativePrompt, isInstalled, promptInstall } = usePwaInstall();
   const navigate = useNavigate();
   const location = useLocation();
   const isPosPage = location.pathname === '/pos';
@@ -21,26 +26,6 @@ export default function Layout() {
   const sidebarCollapsed = sidebarOverride?.path === location.pathname ? sidebarOverride.collapsed : isPosPage;
   const toggleSidebar = () => setSidebarOverride({ path: location.pathname, collapsed: !sidebarCollapsed });
   const collapseSidebar = () => setSidebarOverride({ path: location.pathname, collapsed: true });
-
-  useEffect(() => {
-    // Listen for PWA installation prompt
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-
-    const handleAppInstalled = () => {
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
-    };
-  }, []);
 
   useEffect(() => {
     // Check initial offline queue
@@ -121,16 +106,11 @@ export default function Layout() {
   };
 
   const handleInstallPWA = async () => {
-    if (!deferredPrompt) return;
-    try {
-      await deferredPrompt.prompt();
-      const choice = await deferredPrompt.userChoice;
-      if (choice?.outcome === 'accepted') {
-        setDeferredPrompt(null);
-      }
-    } catch (e) {
-      console.warn('PWA install prompt error:', e);
+    if (canNativePrompt) {
+      const outcome = await promptInstall();
+      if (outcome === 'accepted') return;
     }
+    setInstallModalOpen(true);
   };
 
   return (
@@ -206,17 +186,30 @@ export default function Layout() {
               </span>
             )}
 
-            {/* PWA Install Button */}
-            {deferredPrompt && (
+            {/* PWA Install Button (Always discoverable on browser/mobile until installed) */}
+            {!isInstalled && (
               <button
+                type="button"
                 onClick={handleInstallPWA}
-                title="Install MartGPT App to Home Screen"
-                className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-primary text-primary-foreground hover:bg-primary/90 transition-all shadow-sm animate-pulse cursor-pointer"
+                title="Install MartGPT App on Phone"
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-bold bg-[#0C831F] text-white hover:bg-emerald-700 transition-all shadow-sm cursor-pointer shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Install App</span>
+                <span>{canNativePrompt ? 'Install App' : 'Get App'}</span>
               </button>
             )}
+
+            {/* Cash Counter & Normal Calculator */}
+            <button
+              type="button"
+              onClick={() => setCashCalcOpen(true)}
+              title="Cash Counter (Notes & Coins) + Calculator"
+              aria-label="Open Cash Counter & Calculator"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold text-[#0C831F] dark:text-emerald-300 bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/25 transition-colors cursor-pointer shrink-0"
+            >
+              <Calculator className="w-4 h-4" />
+              <span className="hidden sm:inline">Cash Calc</span>
+            </button>
 
             {/* Notification Bell */}
             <button
@@ -271,7 +264,10 @@ export default function Layout() {
             sidebarCollapsed ? 'w-0 opacity-0 pointer-events-none' : 'w-60 opacity-100'
           }`}
         >
-          <Sidebar onCollapse={collapseSidebar} unreadNotifs={unreadNotifs} />
+          <Sidebar
+            onCollapse={collapseSidebar}
+            unreadNotifs={unreadNotifs}
+          />
         </aside>
 
         {/* Main Content with Native Touch Scrolling on Mobile */}
@@ -290,7 +286,18 @@ export default function Layout() {
       </div>
 
       {/* Mobile Drawer */}
-      <MobileMoreMenu isOpen={moreMenuOpen} onClose={() => setMoreMenuOpen(false)} unreadNotifs={unreadNotifs} />
+      <MobileMoreMenu
+        isOpen={moreMenuOpen}
+        onClose={() => setMoreMenuOpen(false)}
+        unreadNotifs={unreadNotifs}
+        onOpenInstallModal={!isInstalled ? handleInstallPWA : undefined}
+      />
+
+      {/* Mobile PWA Install / Home Screen Modal */}
+      <PwaInstallModal isOpen={installModalOpen} onClose={() => setInstallModalOpen(false)} />
+
+      {/* Global Cash Denomination & Normal Calculator Modal */}
+      <CashCalculatorModal isOpen={cashCalcOpen} onClose={() => setCashCalcOpen(false)} />
     </div>
   );
 }

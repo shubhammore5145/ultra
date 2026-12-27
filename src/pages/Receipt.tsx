@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { Printer, Download, Store, IndianRupee, ArrowLeft, Loader2, Smartphone } from 'lucide-react';
+import { Printer, Download, Store, IndianRupee, ArrowLeft, Loader2, Smartphone, Share2, Check } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { getReceiptOffline } from '../lib/storage';
+import { shareContentMobile } from '../lib/pwaInstall';
 import { QRCodeSVG } from 'qrcode.react';
 
 export default function Receipt() {
@@ -10,6 +11,7 @@ export default function Receipt() {
   const [receipt, setReceipt] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [sharedCopied, setSharedCopied] = useState(false);
 
   useEffect(() => {
     const fetchReceipt = async () => {
@@ -70,6 +72,23 @@ export default function Receipt() {
     window.print();
   };
 
+  const handleShareReceipt = async () => {
+    if (!receipt) return;
+    const totalVal = Number(receipt.totalAmount || receipt.total || 0);
+    const inv = String(receipt.id || '').slice(-8).toUpperCase();
+    const shopName = receipt.shopName || 'MartGPT Store';
+    const text = `🧾 *${shopName}*\nBill #${inv}\nTotal: ₹${totalVal.toFixed(2)} (${(receipt.paymentMethod || 'CASH').toUpperCase()})\nView Digital Receipt:`;
+    const result = await shareContentMobile({
+      title: `Receipt #${inv} - ${shopName}`,
+      text,
+      url: window.location.href
+    });
+    if (result === 'copied') {
+      setSharedCopied(true);
+      setTimeout(() => setSharedCopied(false), 2500);
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-zinc-50 dark:bg-zinc-950">
@@ -98,13 +117,19 @@ export default function Receipt() {
       <div className="w-full max-w-md print:max-w-none print:w-full print:p-0">
         
         {/* Controls - Hidden in print */}
-        <div className="flex gap-2 justify-end mb-4 print:hidden">
-          <Button variant="outline" size="sm" className="bg-white dark:bg-zinc-900 shadow-sm" onClick={handlePrint}>
-            <Printer className="mr-2 h-4 w-4" /> Print
+        <div className="flex flex-wrap gap-2 justify-between sm:justify-end mb-4 print:hidden">
+          <Button type="button" variant="outline" size="sm" className="bg-white dark:bg-zinc-900 shadow-sm cursor-pointer" onClick={handleShareReceipt}>
+            {sharedCopied ? <Check className="mr-2 h-4 w-4 text-emerald-600" /> : <Share2 className="mr-2 h-4 w-4 text-emerald-600" />}
+            {sharedCopied ? 'Copied Link!' : 'Share Bill'}
           </Button>
-          <Button size="sm" className="bg-blue-600 hover:bg-blue-700 text-white shadow-sm" onClick={handlePrint}>
-            <Download className="mr-2 h-4 w-4" /> Save as PDF
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" className="bg-white dark:bg-zinc-900 shadow-sm cursor-pointer" onClick={handlePrint}>
+              <Printer className="mr-2 h-4 w-4" /> Print
+            </Button>
+            <Button size="sm" className="bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer" onClick={handlePrint}>
+              <Download className="mr-2 h-4 w-4" /> Save as PDF
+            </Button>
+          </div>
         </div>
 
         {/* Receipt Paper */}

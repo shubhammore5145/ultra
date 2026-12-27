@@ -4,7 +4,7 @@ import {
   Trash2, RefreshCw, Calendar, IndianRupee,
   CreditCard, Banknote, User,
   X, TrendingUp, Sparkles, 
-  Package
+  Package, Share2
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { getBillItemsReturnStatus, getBillReturnSummary } from '../lib/salesReturnUtils';
@@ -12,6 +12,7 @@ import { printHtmlThermal } from '../lib/printThermalHtml';
 import { getShopJson, resolveShopGstEnabled } from '../lib/shopStorage';
 import { formatWhatsAppBillText } from '../lib/whatsappBillText';
 import { sendOrFallbackWhatsApp } from '../lib/whatsappDispatch';
+import { shareContentMobile } from '../lib/pwaInstall';
 import { useAuth } from '../contexts/AuthContext';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -60,6 +61,12 @@ export default function BillStore() {
   useEffect(() => {
     fetchBills();
   }, [shopData?.shopId]);
+
+  useEffect(() => {
+    if (!statusMessage) return;
+    const t = setTimeout(() => setStatusMessage(null), 4500);
+    return () => clearTimeout(t);
+  }, [statusMessage]);
 
   // Robust date parser
   const parseBillDate = (dVal: any): Date | null => {
@@ -515,11 +522,14 @@ export default function BillStore() {
 
       {/* Status Notice */}
       {statusMessage && (
-        <div className="p-3.5 rounded-xl border bg-emerald-50 dark:bg-emerald-950/30 border-emerald-500/40 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center justify-between animate-in fade-in">
+        <div className="relative overflow-hidden p-3.5 pb-4 rounded-xl border bg-emerald-50 dark:bg-emerald-950/30 border-emerald-500/40 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center justify-between animate-in fade-in">
           <span>{statusMessage}</span>
-          <Button variant="ghost" size="sm" onClick={() => setStatusMessage(null)} className="h-6 text-[10px]">
+          <Button variant="ghost" size="sm" onClick={() => setStatusMessage(null)} className="h-6 text-[10px] cursor-pointer">
             Dismiss
           </Button>
+          <div className="toast-countdown-track">
+            <div key={statusMessage} className="toast-countdown-fill bg-emerald-500" style={{ animationDuration: '4.5s' }} />
+          </div>
         </div>
       )}
 
@@ -1074,7 +1084,7 @@ export default function BillStore() {
                 <p className="text-xs font-bold text-muted-foreground mb-1.5 flex items-center gap-1">
                   <Package className="h-3.5 w-3.5 text-primary" /> Purchased Items (Item Breakdown):
                 </p>
-                <div className="border border-border/80 rounded-2xl overflow-hidden">
+                <div className="border border-border/80 rounded-2xl overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-muted/70 text-muted-foreground text-[10px] font-extrabold uppercase">
                       <tr>
@@ -1195,14 +1205,34 @@ export default function BillStore() {
               </div>
 
               {/* Modal Actions */}
-              <div className="flex justify-between gap-2.5 pt-3 border-t">
+              <div className="flex flex-wrap justify-between gap-2 pt-3 border-t">
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => printThermalReceipt(selectedBill)}
                   className="flex-1 text-xs font-bold h-10 rounded-xl"
                 >
-                  <Printer className="h-4 w-4 mr-1.5" /> Print Receipt
+                  <Printer className="h-4 w-4 mr-1.5" /> Print
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={async () => {
+                    const invId = String(selectedBill.id || '').slice(-8).toUpperCase();
+                    const amt = Number(selectedBill.totalAmount || 0).toFixed(2);
+                    const receiptUrl = `${window.location.origin}/receipt/${selectedBill.id}`;
+                    const res = await shareContentMobile({
+                      title: `Bill #${invId}`,
+                      text: `🧾 ${shopData?.shopName || shopData?.name || 'MartGPT Store'}\nBill #${invId} — ₹${amt}\nView Receipt:`,
+                      url: receiptUrl
+                    });
+                    if (res === 'copied') {
+                      setStatusMessage('Receipt link copied to clipboard!');
+                    }
+                  }}
+                  className="text-xs font-bold h-10 px-3 rounded-xl border-blue-500/40 text-blue-700 dark:text-blue-300"
+                >
+                  <Share2 className="h-4 w-4 mr-1" /> Share
                 </Button>
                 <Button
                   variant="default"
@@ -1210,7 +1240,7 @@ export default function BillStore() {
                   onClick={() => sendWhatsAppReceipt(selectedBill)}
                   className="flex-1 text-xs font-bold h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white"
                 >
-                  <MessageCircle className="h-4 w-4 mr-1.5" /> WhatsApp Receipt
+                  <MessageCircle className="h-4 w-4 mr-1.5" /> WhatsApp
                 </Button>
               </div>
             </div>

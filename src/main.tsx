@@ -4,19 +4,12 @@ import './index.css'
 import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { registerSW } from 'virtual:pwa-register'
+import { initPwaInstallCapture } from './lib/pwaInstall'
 
-// Register PWA Service Worker for offline capability & automatic updates
-if (typeof window !== 'undefined' && 'caches' in window) {
-  // Clear stale PWA workbox caches so new code always reflects immediately
-  caches.keys().then((names) => {
-    for (const name of names) {
-      if (name.includes('workbox') || name.includes('pwa')) {
-        caches.delete(name);
-      }
-    }
-  }).catch(() => {});
-}
+// Capture beforeinstallprompt immediately so mobile users can install from Login or anywhere in the app
+initPwaInstallCapture();
 
+// Register PWA Service Worker for true offline capability & seamless background updates
 const updateSW = registerSW({
   immediate: true,
   onNeedRefresh() {

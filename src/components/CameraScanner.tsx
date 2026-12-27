@@ -13,6 +13,11 @@ import { Input } from './ui/input';
 interface CameraScannerProps {
   onScan: (barcode: string) => void;
   onClose: () => void;
+  scanMode?: 'barcode' | 'qr';
+  disableManualAndUpload?: boolean;
+  title?: string;
+  subtitle?: string;
+  successLabel?: string;
 }
 
 interface ErrorState {
@@ -21,7 +26,15 @@ interface ErrorState {
   message: string;
 }
 
-export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
+export function CameraScanner({
+  onScan,
+  onClose,
+  scanMode = 'barcode',
+  disableManualAndUpload = false,
+  title,
+  subtitle,
+  successLabel
+}: CameraScannerProps) {
   const [errorInfo, setErrorInfo] = useState<ErrorState | null>(null);
   const [scanSuccess, setScanSuccess] = useState(false);
   const [isInitializing, setIsInitializing] = useState(true);
@@ -100,23 +113,28 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
   /** Create ZXing reader with common formats enabled */
   const createZxingReader = () => {
     const hints = new Map<DecodeHintType, any>();
-    hints.set(DecodeHintType.POSSIBLE_FORMATS, [
-      BarcodeFormat.CODE_128,
-      BarcodeFormat.EAN_8,
-      BarcodeFormat.EAN_13,
-      BarcodeFormat.QR_CODE,
-      BarcodeFormat.UPC_A,
-      BarcodeFormat.UPC_E,
-      BarcodeFormat.CODE_39,
-      BarcodeFormat.ITF,
-      BarcodeFormat.CODABAR,
-      BarcodeFormat.RSS_14
-    ]);
+    hints.set(
+      DecodeHintType.POSSIBLE_FORMATS,
+      scanMode === 'qr'
+        ? [BarcodeFormat.QR_CODE]
+        : [
+            BarcodeFormat.CODE_128,
+            BarcodeFormat.EAN_8,
+            BarcodeFormat.EAN_13,
+            BarcodeFormat.QR_CODE,
+            BarcodeFormat.UPC_A,
+            BarcodeFormat.UPC_E,
+            BarcodeFormat.CODE_39,
+            BarcodeFormat.ITF,
+            BarcodeFormat.CODABAR,
+            BarcodeFormat.RSS_14
+          ]
+    );
     hints.set(DecodeHintType.TRY_HARDER, true);
     return new BrowserMultiFormatReader(hints);
   };
 
-  /** Crop center scanning area (simulates laser scanner zone) */
+  /** Crop center scanning area (square zone for QR, laser strip for 1D barcodes) */
   const cropCenterScanner = (video: HTMLVideoElement, canvas: HTMLCanvasElement): boolean => {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return false;
@@ -124,7 +142,17 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
     const vw = video.videoWidth;
     const vh = video.videoHeight;
     if (!vw || !vh) return false;
-    
+
+    if (scanMode === 'qr') {
+      const box = Math.min(vw, vh) * 0.78;
+      const cx = (vw - box) / 2;
+      const cy = (vh - box) / 2;
+      canvas.width = box;
+      canvas.height = box;
+      ctx.drawImage(video, cx, cy, box, box, 0, 0, box, box);
+      return true;
+    }
+
     const cw = vw * 0.75;
     const ch = vh * 0.35;
     const cx = (vw - cw) / 2;
@@ -421,11 +449,13 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
         setUsingNative(true);
         try {
           nativeDetector = new (window as any).BarcodeDetector({
-            formats: [
-              'code_128', 'code_39', 'code_93', 'codabar', 
-              'data_matrix', 'ean_13', 'ean_8', 'itf', 'pdf417', 
-              'qr_code', 'upc_a', 'upc_e'
-            ]
+            formats: scanMode === 'qr'
+              ? ['qr_code']
+              : [
+                  'code_128', 'code_39', 'code_93', 'codabar',
+                  'data_matrix', 'ean_13', 'ean_8', 'itf', 'pdf417',
+                  'qr_code', 'upc_a', 'upc_e'
+                ]
           });
         } catch (_e) {
           nativeDetector = null;
@@ -619,8 +649,12 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
               <Camera className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="font-bold text-base leading-tight">Barcode Scanner</h2>
-              <p className="text-xs text-white/80">POS & Inventory Fast Scan</p>
+              <h2 className="font-bold text-base leading-tight">
+                {title || (scanMode === 'qr' ? 'QR Code Scanner' : 'Barcode Scanner')}
+              </h2>
+              <p className="text-xs text-white/80">
+                {subtitle || (scanMode === 'qr' ? 'Live Camera QR Verification' : 'POS & Inventory Fast Scan')}
+              </p>
             </div>
           </div>
           <Button 
@@ -634,42 +668,44 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
         </div>
 
         {/* Tab switcher: Camera vs Manual vs Upload */}
-        <div className="flex border-b border-border bg-muted/40 p-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('camera');
-              if (errorInfo) startCamera();
-            }}
-            className={`flex-1 py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all ${
-              activeTab === 'camera' 
-                ? 'bg-card text-primary shadow-sm' 
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <Camera className="h-3.5 w-3.5" /> Live Camera
-          </button>
-          
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="flex-1 py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 text-muted-foreground hover:text-foreground transition-all"
-          >
-            <Upload className="h-3.5 w-3.5" /> Upload Photo
-          </button>
+        {!disableManualAndUpload && (
+          <div className="flex border-b border-border bg-muted/40 p-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('camera');
+                if (errorInfo) startCamera();
+              }}
+              className={`flex-1 py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all ${
+                activeTab === 'camera' 
+                  ? 'bg-card text-primary shadow-sm' 
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Camera className="h-3.5 w-3.5" /> Live Camera
+            </button>
+            
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex-1 py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 text-muted-foreground hover:text-foreground transition-all"
+            >
+              <Upload className="h-3.5 w-3.5" /> Upload Photo
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('manual')}
-            className={`flex-1 py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all ${
-              activeTab === 'manual' 
-                ? 'bg-card text-primary shadow-sm' 
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <Keyboard className="h-3.5 w-3.5" /> Type Code
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('manual')}
+              className={`flex-1 py-2 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-all ${
+                activeTab === 'manual' 
+                  ? 'bg-card text-primary shadow-sm' 
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Keyboard className="h-3.5 w-3.5" /> Type Code
+            </button>
+          </div>
+        )}
 
         {/* Hidden File Input for Image Scanning */}
         <input 
@@ -695,7 +731,9 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
             <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-emerald-600 text-white animate-in zoom-in duration-300">
               <CheckCircle2 className="h-20 w-20 mb-3 animate-bounce" />
               <h2 className="text-3xl font-black tracking-widest uppercase drop-shadow-md">SCANNED!</h2>
-              <p className="text-sm font-medium mt-1 text-emerald-100">Adding to cart...</p>
+              <p className="text-sm font-medium mt-1 text-emerald-100">
+                {successLabel || (scanMode === 'qr' ? 'Verifying attendance...' : 'Adding to cart...')}
+              </p>
             </div>
           ) : activeTab === 'manual' ? (
             /* Manual Barcode Entry Mode */
@@ -765,21 +803,25 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
                   <RefreshCw className="h-4 w-4" /> Try Camera Again
                 </Button>
 
-                <Button 
-                  variant="outline" 
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full h-11 font-medium flex items-center justify-center gap-2"
-                >
-                  <Upload className="h-4 w-4 text-primary" /> Upload / Take Barcode Photo
-                </Button>
+                {!disableManualAndUpload && (
+                  <>
+                    <Button 
+                      variant="outline" 
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full h-11 font-medium flex items-center justify-center gap-2"
+                    >
+                      <Upload className="h-4 w-4 text-primary" /> Upload / Take Barcode Photo
+                    </Button>
 
-                <Button 
-                  variant="secondary" 
-                  onClick={() => setActiveTab('manual')}
-                  className="w-full h-11 font-medium flex items-center justify-center gap-2"
-                >
-                  <Keyboard className="h-4 w-4" /> Enter Barcode Manually
-                </Button>
+                    <Button 
+                      variant="secondary" 
+                      onClick={() => setActiveTab('manual')}
+                      className="w-full h-11 font-medium flex items-center justify-center gap-2"
+                    >
+                      <Keyboard className="h-4 w-4" /> Enter Barcode Manually
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           ) : (
@@ -804,7 +846,13 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
                 {/* Laser Scanning Guide Overlay */}
                 {!isInitializing && !isOCRProcessing && (
                   <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                    <div className="w-4/5 h-36 border-2 border-primary/80 rounded-xl relative shadow-[0_0_0_9999px_rgba(0,0,0,0.55)]">
+                    <div
+                      className={
+                        scanMode === 'qr'
+                          ? 'w-56 h-56 border-2 border-emerald-400 rounded-2xl relative shadow-[0_0_0_9999px_rgba(0,0,0,0.55)]'
+                          : 'w-4/5 h-36 border-2 border-primary/80 rounded-xl relative shadow-[0_0_0_9999px_rgba(0,0,0,0.55)]'
+                      }
+                    >
                        <div className="absolute top-0 left-0 w-full h-[2px] bg-red-500 animate-[scan_2s_ease-in-out_infinite] shadow-[0_0_10px_rgba(239,68,68,0.9)]"></div>
                     </div>
                   </div>
@@ -859,35 +907,39 @@ export function CameraScanner({ onScan, onClose }: CameraScannerProps) {
               {/* Bottom Actions inside camera view */}
               {!isInitializing && !isOCRProcessing && (
                 <div className="mt-3 flex flex-col items-center w-full gap-2 z-10">
-                  <p className="text-center text-white/60 text-xs">Align barcode inside the box</p>
-                  <div className="grid grid-cols-3 gap-2 w-full">
-                    <Button 
-                      size="sm"
-                      onClick={runOCR} 
-                      className="bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs h-9"
-                    >
-                      <BrainCircuit className="mr-1.5 h-3.5 w-3.5 text-primary" />
-                      AI OCR
-                    </Button>
-                    <Button 
-                      size="sm"
-                      onClick={() => fileInputRef.current?.click()} 
-                      variant="outline"
-                      className="bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs h-9"
-                    >
-                      <Upload className="mr-1.5 h-3.5 w-3.5 text-blue-400" />
-                      Upload Photo
-                    </Button>
-                    <Button 
-                      size="sm"
-                      onClick={() => setActiveTab('manual')} 
-                      variant="outline"
-                      className="bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs h-9"
-                    >
-                      <Keyboard className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
-                      Type Code
-                    </Button>
-                  </div>
+                  <p className="text-center text-white/60 text-xs">
+                    {scanMode === 'qr' ? 'Point camera at the Shop Attendance QR code' : 'Align barcode inside the box'}
+                  </p>
+                  {!disableManualAndUpload && (
+                    <div className="grid grid-cols-3 gap-2 w-full">
+                      <Button 
+                        size="sm"
+                        onClick={runOCR} 
+                        className="bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs h-9"
+                      >
+                        <BrainCircuit className="mr-1.5 h-3.5 w-3.5 text-primary" />
+                        AI OCR
+                      </Button>
+                      <Button 
+                        size="sm"
+                        onClick={() => fileInputRef.current?.click()} 
+                        variant="outline"
+                        className="bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs h-9"
+                      >
+                        <Upload className="mr-1.5 h-3.5 w-3.5 text-blue-400" />
+                        Upload Photo
+                      </Button>
+                      <Button 
+                        size="sm"
+                        onClick={() => setActiveTab('manual')} 
+                        variant="outline"
+                        className="bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs h-9"
+                      >
+                        <Keyboard className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
+                        Type Code
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

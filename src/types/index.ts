@@ -1,12 +1,15 @@
-export type Role = 'admin' | 'staff';
+export type Role = 'admin' | 'cashier' | 'staff';
 
 export interface UserData {
   uid: string;
   email: string;
+  loginId?: string;
+  staffId?: string;
   displayName: string;
   role: Role;
   shopId: string;
   permissions?: string[];
+  permissionsConfigured?: boolean;
 }
 
 export interface Shop {
@@ -185,6 +188,8 @@ export interface UdharTransaction {
 export interface StaffMember {
   id: string;
   shopId?: string;
+  uid?: string | null;
+  loginId?: string | null;
   name: string;
   phone?: string;
   role: 'Cashier' | 'Helper' | 'Sales' | 'Delivery' | 'Manager' | 'Cleaner' | string;
@@ -194,6 +199,7 @@ export interface StaffMember {
   address?: string;
   status: 'active' | 'inactive';
   permissions?: string[];
+  permissionsConfigured?: boolean;
   createdAt?: string;
 }
 
@@ -201,10 +207,33 @@ export interface StaffAttendance {
   id: string;
   shopId?: string;
   staffId: string;
+  staffName?: string;
   date: string; // YYYY-MM-DD
   status: 'present' | 'absent' | 'half_day' | 'paid_leave';
+  method?: 'manual' | 'qr_gps' | string;
+  qrVerified?: boolean;
+  checkInTime?: string;
+  checkInLat?: number;
+  checkInLng?: number;
+  checkInAccuracy?: number;
+  distanceMeters?: number;
   notes?: string;
   createdAt?: string;
+}
+
+export interface ShopAttendanceConfig {
+  shopId?: string;
+  shopName?: string;
+  isConfigured: boolean;
+  hasQr: boolean;
+  hasLocation: boolean;
+  qrToken?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  radiusMeters: number;
+  addressLabel?: string | null;
+  qrGeneratedAt?: string | null;
+  updatedAt?: string | null;
 }
 
 export interface StaffSalaryPayment {

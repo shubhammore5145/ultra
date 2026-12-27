@@ -3,13 +3,20 @@ import { useNavigate } from 'react-router-dom';
 import {
   Users, Calendar, Trash2, Edit, Printer,
   UserPlus, Banknote, Check, X, Loader2,
-  ShieldCheck, Key, Lock, Eye, EyeOff, MapPin, QrCode, CheckCircle2
+  ShieldCheck, Key, Lock, Eye, EyeOff, MapPin, QrCode, CheckCircle2,
+  Clock, LogIn, LogOut, AlertTriangle, BellRing
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { APP_PERMISSIONS, STAFF_ROLE_PRESETS } from '../lib/permissions';
-import { getIstDateKey } from '../lib/attendanceGeo';
+import {
+  getIstDateKey,
+  formatIstTime,
+  formatTime24To12,
+  formatWorkDuration
+} from '../lib/attendanceGeo';
 import { ShopAttendanceQrPanel } from '../components/staff/ShopAttendanceQrPanel';
+import { StaffInsightsTab, getTodayStaffAlerts } from '../components/staff/StaffInsightsTab';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
@@ -19,7 +26,7 @@ export default function StaffManagement() {
   const { shopData, userData } = useAuth();
   const navigate = useNavigate();
   const isAdmin = userData?.role === 'admin';
-  const [activeTab, setActiveTab] = useState<'directory' | 'attendance' | 'salary' | 'permissions'>('directory');
+  const [activeTab, setActiveTab] = useState<'directory' | 'attendance' | 'insights' | 'salary' | 'permissions'>('directory');
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [attendanceList, setAttendanceList] = useState<StaffAttendance[]>([]);
   const [paymentsList, setPaymentsList] = useState<StaffSalaryPayment[]>([]);
@@ -28,6 +35,8 @@ export default function StaffManagement() {
   // Date selectors (IST aligned)
   const [attendanceDate, setAttendanceDate] = useState<string>(() => getIstDateKey());
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getIstDateKey().slice(0, 7));
+  const [logStaffFilter, setLogStaffFilter] = useState<string>('all');
+  const todayIst = getIstDateKey();
 
   // Modals state
   const [showAddStaffModal, setShowAddStaffModal] = useState(false);
@@ -50,6 +59,8 @@ export default function StaffManagement() {
     role: 'Cashier',
     salaryType: 'monthly',
     salary: '',
+    shiftStart: '09:00',
+    shiftEnd: '21:00',
     joinDate: getIstDateKey(),
     address: '',
     status: 'active',
@@ -119,6 +130,8 @@ export default function StaffManagement() {
       role: 'Cashier',
       salaryType: 'monthly',
       salary: '',
+      shiftStart: '09:00',
+      shiftEnd: '21:00',
       joinDate: getIstDateKey(),
       address: '',
       status: 'active',
@@ -141,6 +154,8 @@ export default function StaffManagement() {
       role: staff.role,
       salaryType: staff.salaryType,
       salary: staff.salary?.toString() || '',
+      shiftStart: staff.shiftStart || '09:00',
+      shiftEnd: staff.shiftEnd || '21:00',
       joinDate: staff.joinDate || getIstDateKey(),
       address: staff.address || '',
       status: staff.status,
@@ -181,6 +196,8 @@ export default function StaffManagement() {
         role: staffForm.role,
         salaryType: staffForm.salaryType,
         salary: parseFloat(staffForm.salary) || 0,
+        shiftStart: staffForm.shiftStart || '09:00',
+        shiftEnd: staffForm.shiftEnd || '21:00',
         joinDate: staffForm.joinDate,
         address: staffForm.address.trim(),
         status: staffForm.status
@@ -453,6 +470,11 @@ export default function StaffManagement() {
     }
   };
 
+  const todayAlerts = useMemo(
+    () => getTodayStaffAlerts(staffList, attendanceList),
+    [staffList, attendanceList]
+  );
+
   return (
     <div className="p-4 md:p-6 space-y-6 max-w-7xl mx-auto">
       {/* Top Header */}
@@ -494,6 +516,7 @@ export default function StaffManagement() {
         {[
           { id: 'directory', label: '👥 Staff Directory', count: staffList.length },
           { id: 'attendance', label: '📅 Daily Attendance & QR' },
+          { id: 'insights', label: '📊 Staff Report & OT' },
           { id: 'salary', label: '💵 Salary & Advances' },
           ...(isAdmin ? [{ id: 'permissions', label: '🛡️ Login & Permissions' }] : [])
         ].map(tab => (
@@ -554,7 +577,30 @@ export default function StaffManagement() {
                   <div className="text-xs space-y-1.5 text-muted-foreground border-t pt-2">
                     <p>📞 Phone: <strong className="text-foreground font-mono">{staff.phone || '—'}</strong></p>
                     <p>💰 Salary: <strong className="text-emerald-600 dark:text-emerald-400 font-bold">₹{staff.salary}</strong> / {staff.salaryType === 'monthly' ? 'month' : 'day'}</p>
+                    <p>⏰ Shift: <strong className="text-foreground font-mono">{formatTime24To12(staff.shiftStart || '09:00')} – {formatTime24To12(staff.shiftEnd || '21:00')}</strong></p>
                     <p>📅 Joined: <strong className="text-foreground">{staff.joinDate || '—'}</strong></p>
+                    {(() => {
+                      const todayRec = attendanceList.find(a => a.staffId === staff.id && a.date === todayIst);
+                      if (!todayRec?.checkInTime && !todayRec?.checkOutTime) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {todayRec.checkInTime && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                              <LogIn className="h-2.5 w-2.5" /> IN: {formatIstTime(todayRec.checkInTime)}
+                            </span>
+                          )}
+                          {todayRec.checkOutTime ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20">
+                              <LogOut className="h-2.5 w-2.5" /> OUT: {formatIstTime(todayRec.checkOutTime)}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                              <Clock className="h-2.5 w-2.5" /> On Duty
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                     {isAdmin && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
                         {staff.loginId ? (
@@ -602,6 +648,35 @@ export default function StaffManagement() {
       {/* TAB 2: DAILY ATTENDANCE */}
       {activeTab === 'attendance' && (
         <div className="space-y-4">
+          {isAdmin && (todayAlerts.earlyCheckIns.length > 0 || todayAlerts.missedCheckOuts.length > 0) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {todayAlerts.earlyCheckIns.length > 0 && (
+                <div className="p-3.5 rounded-xl border border-blue-500/35 bg-blue-500/10 text-xs space-y-1">
+                  <p className="font-extrabold text-blue-800 dark:text-blue-200 flex items-center gap-1.5">
+                    <BellRing className="h-4 w-4 text-blue-600" /> Early Check-In Alert (Overtime)
+                  </p>
+                  {todayAlerts.earlyCheckIns.map(({ staff, record, earlyMins }) => (
+                    <p key={record.id} className="text-blue-900 dark:text-blue-100">
+                      <strong>{staff.name}</strong> checked IN early at <strong className="font-mono">{formatIstTime(record.checkInTime)}</strong> ({formatWorkDuration(earlyMins)} OT).
+                    </p>
+                  ))}
+                </div>
+              )}
+              {todayAlerts.missedCheckOuts.length > 0 && (
+                <div className="p-3.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-xs space-y-1">
+                  <p className="font-extrabold text-rose-800 dark:text-rose-200 flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 text-rose-600" /> Missed Check-Out Alert
+                  </p>
+                  {todayAlerts.missedCheckOuts.map(({ staff, record, shiftEnd }) => (
+                    <p key={record.id} className="text-rose-900 dark:text-rose-100">
+                      <strong>{staff.name}</strong> shift ended at <strong className="font-mono">{formatTime24To12(shiftEnd)}</strong> — still NOT checked OUT!
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {isAdmin && <ShopAttendanceQrPanel shopName={shopData?.name} />}
 
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 rounded-xl border bg-card">
@@ -642,7 +717,10 @@ export default function StaffManagement() {
                 <thead className="bg-muted text-muted-foreground uppercase text-[10px] font-bold border-b">
                   <tr>
                     <th className="px-4 py-3">Employee Name</th>
-                    <th className="px-4 py-3">Role &amp; Check-In</th>
+                    <th className="px-4 py-3">Role &amp; Method</th>
+                    <th className="px-4 py-3">Check-In (IN)</th>
+                    <th className="px-4 py-3">Check-Out (OUT)</th>
+                    <th className="px-4 py-3">Total Time</th>
                     <th className="px-4 py-3">Attendance Status</th>
                     <th className="px-4 py-3">Notes</th>
                   </tr>
@@ -667,15 +745,42 @@ export default function StaffManagement() {
                           {attRec?.method === 'qr_gps' ? (
                             <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
                               <MapPin className="h-2.5 w-2.5" /> QR + GPS ({attRec.distanceMeters ?? 0}m)
-                              {attRec.checkInTime && (
-                                <span className="ml-1 font-mono">
-                                  • {new Date(attRec.checkInTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}
-                                </span>
-                              )}
                             </span>
                           ) : attRec ? (
                             <span className="inline-block mt-1 text-[10px] text-muted-foreground">Manual Entry</span>
                           ) : null}
+                        </td>
+
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {attRec?.checkInTime ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-mono font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                              <LogIn className="h-3 w-3" /> {formatIstTime(attRec.checkInTime)}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {attRec?.checkOutTime ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-mono font-bold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20">
+                              <LogOut className="h-3 w-3" /> {formatIstTime(attRec.checkOutTime)}
+                            </span>
+                          ) : attRec?.checkInTime ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                              <Clock className="h-3 w-3" /> Working...
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3 whitespace-nowrap font-mono font-bold text-foreground">
+                          {attRec?.workMinutes !== undefined && attRec?.workMinutes !== null
+                            ? formatWorkDuration(attRec.workMinutes)
+                            : attRec?.checkInTime && !attRec?.checkOutTime
+                              ? 'In Progress'
+                              : '—'}
                         </td>
 
                         <td className="px-4 py-3">
@@ -692,7 +797,11 @@ export default function StaffManagement() {
                                 onClick={() => {
                                   setDailyAttendanceState(prev => ({
                                     ...prev,
-                                    [staff.id]: { status: st.id, notes: prev[staff.id]?.notes || '' }
+                                    [staff.id]: {
+                                      status: st.id,
+                                      notes: prev[staff.id]?.notes || '',
+                                      record: prev[staff.id]?.record
+                                    }
                                   }));
                                 }}
                                 className={`px-2.5 py-1 rounded-lg text-xs transition-all border ${
@@ -715,7 +824,11 @@ export default function StaffManagement() {
                               const text = e.target.value;
                               setDailyAttendanceState(prev => ({
                                 ...prev,
-                                [staff.id]: { status: prev[staff.id]?.status || 'present', notes: text }
+                                [staff.id]: {
+                                  status: prev[staff.id]?.status || 'present',
+                                  notes: text,
+                                  record: prev[staff.id]?.record
+                                }
                               }));
                             }}
                             className="h-8 text-xs max-w-xs"
@@ -728,10 +841,151 @@ export default function StaffManagement() {
               </table>
             </div>
           )}
+
+          {/* Monthly Check-In & Check-Out Log (All Staff) */}
+          <div className="rounded-2xl border bg-card overflow-hidden shadow-xs">
+            <div className="p-4 border-b bg-muted/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm text-foreground flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-primary" />
+                  All Staff Check-In &amp; Check-Out History ({selectedMonth})
+                </h3>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Complete daily IN / OUT timings, working hours, and GPS verification for every staff member.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={logStaffFilter}
+                  onChange={(e) => setLogStaffFilter(e.target.value)}
+                  className="h-8 rounded-md border border-input bg-background px-2.5 text-xs font-semibold"
+                >
+                  <option value="all">All Staff ({staffList.length})</option>
+                  {staffList.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+                <Input
+                  type="month"
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(e.target.value)}
+                  className="w-36 h-8 text-xs font-mono font-bold"
+                />
+              </div>
+            </div>
+
+            {(() => {
+              const filteredLogs = attendanceList
+                .filter((rec) => logStaffFilter === 'all' || rec.staffId === logStaffFilter)
+                .sort((a, b) => {
+                  const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+                  if (dateCmp !== 0) return dateCmp;
+                  return String(b.checkInTime || b.createdAt || '').localeCompare(String(a.checkInTime || a.createdAt || ''));
+                });
+
+              if (filteredLogs.length === 0) {
+                return (
+                  <p className="text-xs text-muted-foreground text-center py-8">
+                    No check-in / check-out records found for {selectedMonth}.
+                  </p>
+                );
+              }
+
+              return (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/60 text-muted-foreground uppercase text-[10px] font-bold border-b">
+                      <tr>
+                        <th className="px-4 py-2.5">Date</th>
+                        <th className="px-4 py-2.5">Staff Member</th>
+                        <th className="px-4 py-2.5">Status</th>
+                        <th className="px-4 py-2.5">Check-In (IN)</th>
+                        <th className="px-4 py-2.5">Check-Out (OUT)</th>
+                        <th className="px-4 py-2.5">Total Hours</th>
+                        <th className="px-4 py-2.5">Location / Method</th>
+                        <th className="px-4 py-2.5">Notes</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {filteredLogs.map((rec) => {
+                        const staffObj = staffList.find((s) => s.id === rec.staffId);
+                        return (
+                          <tr key={rec.id} className="hover:bg-muted/20">
+                            <td className="px-4 py-2.5 font-mono font-bold text-foreground whitespace-nowrap">
+                              {rec.date}
+                            </td>
+                            <td className="px-4 py-2.5 font-bold text-foreground whitespace-nowrap">
+                              {staffObj?.name || rec.staffName || 'Staff'}
+                              {staffObj?.role && (
+                                <span className="block text-[10px] font-normal text-muted-foreground">{staffObj.role}</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                  rec.status === 'present'
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : rec.status === 'absent'
+                                      ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                      : rec.status === 'half_day'
+                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                        : 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                                }`}
+                              >
+                                {rec.status.replace('_', ' ')}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 whitespace-nowrap font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                              {rec.checkInTime ? formatIstTime(rec.checkInTime) : '—'}
+                            </td>
+                            <td className="px-4 py-2.5 whitespace-nowrap font-mono font-bold text-rose-700 dark:text-rose-300">
+                              {rec.checkOutTime
+                                ? formatIstTime(rec.checkOutTime)
+                                : rec.checkInTime
+                                  ? <span className="text-amber-600 dark:text-amber-400 font-sans text-[10px]">On Duty</span>
+                                  : '—'}
+                            </td>
+                            <td className="px-4 py-2.5 whitespace-nowrap font-mono font-bold text-foreground">
+                              {formatWorkDuration(rec.workMinutes)}
+                            </td>
+                            <td className="px-4 py-2.5 whitespace-nowrap">
+                              {rec.method === 'qr_gps' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                                  <MapPin className="h-2.5 w-2.5" />
+                                  IN: {rec.distanceMeters ?? 0}m
+                                  {rec.checkOutDistanceMeters !== undefined && ` • OUT: ${rec.checkOutDistanceMeters}m`}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-muted-foreground">Manual</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-muted-foreground max-w-xs truncate">
+                              {rec.notes || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
+          </div>
         </div>
       )}
 
-      {/* TAB 3: SALARY & ADVANCES */}
+      {/* TAB 3: DEDICATED STAFF REPORT, AVG IN/OUT & OVERTIME INSIGHTS */}
+      {activeTab === 'insights' && (
+        <StaffInsightsTab
+          staffList={staffList}
+          attendanceList={attendanceList}
+          selectedMonth={selectedMonth}
+          onChangeMonth={setSelectedMonth}
+          shopName={shopData?.name}
+        />
+      )}
+
+      {/* TAB 4: SALARY & ADVANCES */}
       {activeTab === 'salary' && (
         <div className="space-y-5">
           {/* Month Selector */}
@@ -1170,6 +1424,35 @@ export default function StaffManagement() {
                         <option value="active">Active</option>
                         <option value="inactive">Inactive (Login Blocked)</option>
                       </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>Shift Check-In Time (IN) *</Label>
+                      <Input
+                        type="time"
+                        value={staffForm.shiftStart}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, shiftStart: e.target.value }))}
+                        className="h-9 font-mono font-bold"
+                        required
+                      />
+                      <p className="text-[10px] text-muted-foreground">
+                        Checking IN before this counts as Early Overtime &amp; alerts Admin.
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Shift Check-Out Time (OUT) *</Label>
+                      <Input
+                        type="time"
+                        value={staffForm.shiftEnd}
+                        onChange={(e) => setStaffForm(prev => ({ ...prev, shiftEnd: e.target.value }))}
+                        className="h-9 font-mono font-bold"
+                        required
+                      />
+                      <p className="text-[10px] text-muted-foreground">
+                        Staying after this counts as OT; missing OUT alerts Admin.
+                      </p>
                     </div>
                   </div>
 

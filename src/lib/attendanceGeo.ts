@@ -11,6 +11,72 @@ export function getIstDateKey(date: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date);
 }
 
+export function formatIstTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Asia/Kolkata'
+  });
+}
+
+export function formatWorkDuration(minutes?: number | null): string {
+  if (minutes === undefined || minutes === null || !Number.isFinite(minutes) || minutes < 0) {
+    return '—';
+  }
+  const rounded = Math.round(minutes);
+  const hrs = Math.floor(rounded / 60);
+  const mins = rounded % 60;
+  if (hrs === 0) return `${mins}m`;
+  return `${hrs}h ${mins}m`;
+}
+
+export function formatTime24To12(hhmm?: string | null): string {
+  if (!hhmm || !/^\d{2}:\d{2}$/.test(String(hhmm))) return '—';
+  const [hStr, mStr] = String(hhmm).split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return '—';
+  const period = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+}
+
+export function parseIstDateTimeMs(dateStr?: string | null, hhmm?: string | null): number | null {
+  if (!dateStr || !hhmm || !/^\d{2}:\d{2}$/.test(String(hhmm))) return null;
+  const d = new Date(`${dateStr}T${hhmm}:00+05:30`);
+  return Number.isNaN(d.getTime()) ? null : d.getTime();
+}
+
+export function getIstMinutesOfDay(iso?: string | null): number | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).format(d);
+  const [hStr, mStr] = parts.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  return (h % 24) * 60 + m;
+}
+
+export function formatMinutesOfDayTo12(totalMins?: number | null): string {
+  if (totalMins === undefined || totalMins === null || !Number.isFinite(totalMins)) return '—';
+  const wrapped = ((Math.round(totalMins) % 1440) + 1440) % 1440;
+  const h = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
+  const period = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+}
+
 export function calculateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const earthRadiusM = 6371000;

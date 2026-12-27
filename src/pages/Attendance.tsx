@@ -24,6 +24,9 @@ import {
   SHOP_ATTENDANCE_RADIUS_METERS,
   calculateDistanceMeters,
   formatGeolocationError,
+  formatIstTime,
+  formatTime24To12,
+  formatWorkDuration,
   getIstDateKey,
   requestCurrentGpsPosition,
   type GpsFix
@@ -249,9 +252,13 @@ export default function Attendance() {
         type: 'success',
         title: res.adminTestVerified
           ? 'Admin Verification Successful ✅'
-          : res.alreadyMarked
-            ? 'Already Checked In Today ✅'
-            : 'Attendance Marked Present! ✅',
+          : res.action === 'check_out'
+            ? 'Checked OUT Successfully! ✅'
+            : res.action === 'completed'
+              ? 'Today Shift Completed ✅'
+              : res.action === 'cooldown'
+                ? 'Already Checked IN Recently'
+                : 'Checked IN Successfully! ✅',
         message: res.message || `Verified within ${allowedRadius}m of shop location.`
       });
 
@@ -430,29 +437,62 @@ export default function Attendance() {
                 )}
               </div>
 
-              {/* Today Status or Scan QR CTA */}
-              {todayRecord?.status === 'present' && todayRecord?.method === 'qr_gps' ? (
-                <div className="p-4 rounded-xl bg-emerald-600/10 border border-emerald-500/30 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="h-10 w-10 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
-                      <CheckCircle2 className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <p className="font-bold text-sm text-foreground">Present Marked Today</p>
-                      <p className="text-xs text-muted-foreground">
-                        Checked in at{' '}
-                        <strong className="text-foreground">
-                          {todayRecord.checkInTime
-                            ? new Date(todayRecord.checkInTime).toLocaleTimeString('en-IN', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                timeZone: 'Asia/Kolkata'
-                              })
-                            : 'Today'}
-                        </strong>
-                        {todayRecord.distanceMeters !== undefined && ` • 📍 ${todayRecord.distanceMeters}m from shop`}
+              {/* Assigned Shift Info for Staff */}
+              {(config as any)?.myShiftStart && (config as any)?.myShiftEnd && (
+                <div className="px-3 py-2 rounded-xl bg-muted/40 border text-xs flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground font-semibold">Your Assigned Shift:</span>
+                  <span className="font-mono font-bold text-foreground">
+                    {formatTime24To12((config as any).myShiftStart)} – {formatTime24To12((config as any).myShiftEnd)}
+                  </span>
+                </div>
+              )}
+
+              {/* Today Shift Status (IN / OUT / Hours) + Scan QR CTA */}
+              {todayRecord?.checkInTime && (
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
+                    <p className="text-[10px] font-bold text-muted-foreground uppercase">Check-In</p>
+                    <p className="text-sm font-mono font-black text-emerald-700 dark:text-emerald-300">
+                      {formatIstTime(todayRecord.checkInTime)}
+                    </p>
+                    {Number(todayRecord.earlyOvertimeMinutes || 0) > 0 && (
+                      <p className="text-[10px] font-bold text-blue-600 dark:text-blue-300 mt-0.5">
+                        +{formatWorkDuration(todayRecord.earlyOvertimeMinutes)} Early OT
                       </p>
-                    </div>
+                    )}
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-center">
+                    <p className="text-[10px] font-bold text-muted-foreground uppercase">Check-Out</p>
+                    <p className="text-sm font-mono font-black text-rose-700 dark:text-rose-300">
+                      {todayRecord.checkOutTime ? formatIstTime(todayRecord.checkOutTime) : 'Pending'}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-center">
+                    <p className="text-[10px] font-bold text-muted-foreground uppercase">Total Time</p>
+                    <p className="text-sm font-mono font-black text-blue-700 dark:text-blue-300">
+                      {todayRecord.workMinutes !== undefined ? formatWorkDuration(todayRecord.workMinutes) : 'On Duty'}
+                    </p>
+                    {Number(todayRecord.overtimeMinutes || 0) > 0 && (
+                      <p className="text-[10px] font-bold text-blue-600 dark:text-blue-300 mt-0.5">
+                        OT: {formatWorkDuration(todayRecord.overtimeMinutes)}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {todayRecord?.checkInTime && todayRecord?.checkOutTime ? (
+                <div className="p-4 rounded-xl bg-emerald-600/10 border border-emerald-500/30 flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <p className="font-bold text-sm text-foreground">Today&apos;s Shift Completed</p>
+                    <p className="text-xs text-muted-foreground">
+                      IN <strong className="text-foreground">{formatIstTime(todayRecord.checkInTime)}</strong> • OUT{' '}
+                      <strong className="text-foreground">{formatIstTime(todayRecord.checkOutTime)}</strong> •{' '}
+                      <strong className="text-emerald-700 dark:text-emerald-300">{formatWorkDuration(todayRecord.workMinutes)}</strong>
+                    </p>
                   </div>
                 </div>
               ) : (
@@ -461,14 +501,20 @@ export default function Attendance() {
                   size="lg"
                   disabled={!canOpenQrScanner}
                   onClick={() => setShowScanner(true)}
-                  className="w-full h-12 font-extrabold text-sm bg-emerald-600 hover:bg-emerald-700 text-white shadow-md disabled:opacity-50"
+                  className={`w-full h-12 font-extrabold text-sm text-white shadow-md disabled:opacity-50 ${
+                    todayRecord?.checkInTime
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
                 >
                   {checkingIn ? (
                     <><Loader2 className="h-5 w-5 mr-2 animate-spin" /> Verifying Location &amp; QR...</>
                   ) : !isInsideRange ? (
                     <><XCircle className="h-5 w-5 mr-2" /> Move Within {allowedRadius}m of Shop to Scan QR</>
+                  ) : todayRecord?.checkInTime ? (
+                    <><QrCode className="h-5 w-5 mr-2" /> Scan Shop QR to Check OUT</>
                   ) : (
-                    <><QrCode className="h-5 w-5 mr-2" /> Scan Shop Attendance QR Code</>
+                    <><QrCode className="h-5 w-5 mr-2" /> Scan Shop QR to Check IN</>
                   )}
                 </Button>
               )}
@@ -542,7 +588,9 @@ export default function Attendance() {
                 <tr>
                   <th className="px-4 py-3">Date</th>
                   <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Check-In Time</th>
+                  <th className="px-4 py-3">Check-In</th>
+                  <th className="px-4 py-3">Check-Out</th>
+                  <th className="px-4 py-3">Total Time</th>
                   <th className="px-4 py-3">Method &amp; Distance</th>
                   <th className="px-4 py-3">Notes</th>
                 </tr>
@@ -566,24 +614,34 @@ export default function Attendance() {
                         {rec.status.replace('_', ' ')}
                       </span>
                     </td>
-                    <td className="px-4 py-3 font-mono text-muted-foreground">
+                    <td className="px-4 py-3 font-mono text-muted-foreground whitespace-nowrap">
                       {rec.checkInTime ? (
-                        <span className="inline-flex items-center gap-1 text-foreground">
-                          <Clock className="h-3 w-3 text-emerald-500" />
-                          {new Date(rec.checkInTime).toLocaleTimeString('en-IN', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                            timeZone: 'Asia/Kolkata'
-                          })}
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-bold">
+                          <Clock className="h-3 w-3" /> {formatIstTime(rec.checkInTime)}
                         </span>
                       ) : (
                         '—'
                       )}
                     </td>
+                    <td className="px-4 py-3 font-mono text-muted-foreground whitespace-nowrap">
+                      {rec.checkOutTime ? (
+                        <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300 font-bold">
+                          <Clock className="h-3 w-3" /> {formatIstTime(rec.checkOutTime)}
+                        </span>
+                      ) : rec.checkInTime ? (
+                        <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">On Duty</span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="px-4 py-3 font-mono font-bold text-foreground whitespace-nowrap">
+                      {formatWorkDuration(rec.workMinutes)}
+                    </td>
                     <td className="px-4 py-3">
                       {rec.method === 'qr_gps' ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
-                          <QrCode className="h-3 w-3" /> QR + GPS ({rec.distanceMeters ?? 0}m)
+                          <QrCode className="h-3 w-3" /> IN {rec.distanceMeters ?? 0}m
+                          {rec.checkOutDistanceMeters !== undefined && ` • OUT ${rec.checkOutDistanceMeters}m`}
                         </span>
                       ) : (
                         <span className="text-[11px] text-muted-foreground">Manual by Admin</span>

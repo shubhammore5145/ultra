@@ -195,6 +195,8 @@ export interface StaffMember {
   role: 'Cashier' | 'Helper' | 'Sales' | 'Delivery' | 'Manager' | 'Cleaner' | string;
   salaryType: 'monthly' | 'daily';
   salary: number;
+  shiftStart?: string; // HH:MM (24h, IST)
+  shiftEnd?: string; // HH:MM (24h, IST)
   joinDate?: string;
   address?: string;
   status: 'active' | 'inactive';
@@ -217,6 +219,20 @@ export interface StaffAttendance {
   checkInLng?: number;
   checkInAccuracy?: number;
   distanceMeters?: number;
+  checkOutTime?: string;
+  checkOutLat?: number;
+  checkOutLng?: number;
+  checkOutAccuracy?: number;
+  checkOutDistanceMeters?: number;
+  workMinutes?: number;
+  scheduledStart?: string;
+  scheduledEnd?: string;
+  earlyCheckIn?: boolean;
+  earlyOvertimeMinutes?: number;
+  lateOvertimeMinutes?: number;
+  overtimeMinutes?: number;
+  lateArrivalMinutes?: number;
+  missedCheckoutNotifiedAt?: string;
   notes?: string;
   createdAt?: string;
 }

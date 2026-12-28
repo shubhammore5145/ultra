@@ -108,6 +108,17 @@ export default defineConfig({
   ],
   server: {
     allowedHosts: true,
+    watch: {
+      ignored: [
+        '**/backend/**',
+        '**/backups/**',
+        '**/dist_electron/**',
+        '**/.baileys_auth/**',
+        '**/.wwebjs_auth/**',
+        '**/.wwebjs_cache/**',
+        '**/.agents/**'
+      ]
+    },
     proxy: {
       '/api': {
         target: 'http://localhost:5000',

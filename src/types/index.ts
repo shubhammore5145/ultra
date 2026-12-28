@@ -117,6 +117,64 @@ export interface ProductHistoryEntry {
   createdAt: string;
 }
 
+export type OnlineOrderStatus =
+  | 'pending'
+  | 'accepted'
+  | 'packing'
+  | 'ready'
+  | 'out_for_delivery'
+  | 'delivered'
+  | 'cancelled';
+
+export interface OnlineOrderItem {
+  productId?: string | null;
+  name: string;
+  unit?: string;
+  variantName?: string | null;
+  qty: number;
+  price: number;
+  mrp?: number;
+  total: number;
+  imageUrl?: string | null;
+}
+
+export interface OnlineOrderStatusEntry {
+  status: OnlineOrderStatus;
+  note?: string;
+  byName?: string;
+  byRole?: string;
+  at: string;
+}
+
+export interface OnlineOrder {
+  id: string;
+  orderNumber: string;
+  shopId: string;
+  source: 'customer_app' | 'manual';
+  customerId?: string | null;
+  customerName: string;
+  customerPhone: string;
+  deliveryType: 'delivery' | 'pickup';
+  address?: string;
+  landmark?: string;
+  paymentMethod: 'cod' | 'upi' | 'udhar' | 'online';
+  paymentStatus: 'pending' | 'paid' | 'failed';
+  notes?: string;
+  items: OnlineOrderItem[];
+  itemCount: number;
+  subtotal: number;
+  discount: number;
+  deliveryFee: number;
+  total: number;
+  status: OnlineOrderStatus;
+  assignedStaffName?: string | null;
+  rejectionReason?: string | null;
+  statusHistory?: OnlineOrderStatusEntry[];
+  dateKey?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface CartItem extends Product {
   qty: number;
   variantId?: string;
@@ -158,6 +216,15 @@ export interface Expense {
   createdAt: string; // ISO string
 }
 
+export interface UdharFollowUp {
+  id: string;
+  channel: 'call' | 'whatsapp' | 'visit' | 'other';
+  note: string;
+  promisedDate?: string | null;
+  byName?: string;
+  createdAt: string;
+}
+
 export interface Customer {
   id: string;
   name: string;
@@ -165,6 +232,13 @@ export interface Customer {
   address: string;
   balance: number; // Positive means they owe money (Udhar)
   creditLimit?: number | null;
+  nextDueDate?: string | null;
+  lastUdharDate?: string | null;
+  lastPaymentDate?: string | null;
+  lastFollowUpAt?: string | null;
+  lastFollowUpNote?: string | null;
+  lastFollowUpChannel?: 'call' | 'whatsapp' | 'visit' | 'other' | null;
+  followUps?: UdharFollowUp[];
   loyaltyPoints?: number;
   visits?: number;
   totalSpent?: number;
@@ -182,6 +256,8 @@ export interface UdharTransaction {
   amount: number;
   type: 'credit' | 'payment'; // credit = gave udhar, payment = received money
   notes: string;
+  transactionDate?: string | null;
+  dueDate?: string | null;
   createdAt: string;
 }
 

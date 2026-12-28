@@ -207,13 +207,22 @@ export function saveLocalCashCounterClosing(closing: CashCounterClosing, shopId?
   } catch {}
 }
 
-// Fast in-memory microcache (15s TTL) for product lookups
+// Fast in-memory microcache (15s TTL) + in-flight request deduplication
 let _productsCache: { data: any[]; timestamp: number; shopId: string | null } | null = null;
+let _productsInFlight: { promise: Promise<any>; shopId: string | null } | null = null;
+let _customersCache: { data: any[]; timestamp: number; shopId: string | null } | null = null;
+let _customersInFlight: { promise: Promise<any>; shopId: string | null } | null = null;
 // Tracks in-flight optimistic POS bills so Bill Store shows them even before the background POST finishes
 const _inFlightTransactions = new Map<string, any>();
 
 export function invalidateProductsCache() {
   _productsCache = null;
+  _productsInFlight = null;
+}
+
+export function invalidateCustomersCache() {
+  _customersCache = null;
+  _customersInFlight = null;
 }
 
 // Generic Fetch Wrapper for MongoDB Atlas Backend
@@ -339,36 +348,49 @@ export const api = {
       if (_productsCache && (now - _productsCache.timestamp < 15000) && _productsCache.shopId === shopId) {
         return _productsCache.data;
       }
-      let res: any;
-      try {
-        res = await fetchAPI('/products', { method: 'GET' });
-      } catch (err) {
-        if (isNetworkOfflineError(err)) {
-          const cached = await getCachedProductsOffline(shopId || undefined);
-          if (Array.isArray(cached) && cached.length > 0) return cached;
+      if (_productsInFlight && _productsInFlight.shopId === shopId) {
+        return _productsInFlight.promise;
+      }
+
+      const promise = (async () => {
+        let res: any;
+        try {
+          res = await fetchAPI('/products', { method: 'GET' });
+        } catch (err) {
+          if (isNetworkOfflineError(err)) {
+            const cached = await getCachedProductsOffline(shopId || undefined);
+            if (Array.isArray(cached) && cached.length > 0) return cached;
+          }
+          throw err;
         }
-        throw err;
+        if (!Array.isArray(res)) return res;
+        const meta = getLocalProductMeta();
+        const mapped = res.map((p: any) => {
+          const m = meta[p.id];
+          if (!m) return p;
+          return {
+            ...p,
+            wholesalePrice: p.wholesalePrice ?? m.wholesalePrice ?? undefined,
+            bulkMinQty: p.bulkMinQty ?? m.bulkMinQty ?? undefined,
+            bulkPrice: p.bulkPrice ?? m.bulkPrice ?? undefined,
+            rackLocation: p.rackLocation ?? m.rackLocation ?? undefined,
+            reorderQty: p.reorderQty ?? m.reorderQty ?? undefined,
+            maxStock: p.maxStock ?? m.maxStock ?? undefined,
+          };
+        });
+        _productsCache = { data: mapped, timestamp: Date.now(), shopId };
+        if (shopId && mapped.length > 0) {
+          cacheProductsOffline(mapped, shopId).catch(() => {});
+        }
+        return mapped;
+      })();
+
+      _productsInFlight = { promise, shopId };
+      try {
+        return await promise;
+      } finally {
+        if (_productsInFlight?.promise === promise) _productsInFlight = null;
       }
-      if (!Array.isArray(res)) return res;
-      const meta = getLocalProductMeta();
-      const mapped = res.map((p: any) => {
-        const m = meta[p.id];
-        if (!m) return p;
-        return {
-          ...p,
-          wholesalePrice: p.wholesalePrice ?? m.wholesalePrice ?? undefined,
-          bulkMinQty: p.bulkMinQty ?? m.bulkMinQty ?? undefined,
-          bulkPrice: p.bulkPrice ?? m.bulkPrice ?? undefined,
-          rackLocation: p.rackLocation ?? m.rackLocation ?? undefined,
-          reorderQty: p.reorderQty ?? m.reorderQty ?? undefined,
-          maxStock: p.maxStock ?? m.maxStock ?? undefined,
-        };
-      });
-      _productsCache = { data: mapped, timestamp: now, shopId };
-      if (shopId && mapped.length > 0) {
-        cacheProductsOffline(mapped, shopId).catch(() => {});
-      }
-      return mapped;
     },
     create: (data: any) => {
       if (data?.id && ('bulkMinQty' in data || 'bulkPrice' in data || 'wholesalePrice' in data)) {
@@ -448,36 +470,69 @@ export const api = {
     list: async (params?: { phone?: string }) => {
       const sid = getShopId();
       const cacheKey = sid ? `customers_cache__${sid}` : null;
-      try {
-        const res = await fetchAPI('/customers' + (params?.phone ? `?phone=${encodeURIComponent(params.phone)}` : ''), { method: 'GET' });
-        if (!params?.phone && Array.isArray(res) && sid && cacheKey) {
-          idbSet(cacheKey, res).catch(() => {});
-          setShopJson('pos_customers_cache', res, sid);
-        }
-        return res;
-      } catch (err) {
-        if (isNetworkOfflineError(err) && sid && cacheKey) {
-          const cached = (await idbGet<any[]>(cacheKey)) || getShopJson<any[]>('pos_customers_cache', [], sid);
-          if (Array.isArray(cached) && cached.length > 0) {
-            if (params?.phone) {
-              const target = String(params.phone).replace(/\D/g, '').slice(-10);
-              return cached.filter((c) => String(c?.phone || '').replace(/\D/g, '').includes(target));
-            }
-            return cached;
+      if (!params?.phone && _customersCache && (Date.now() - _customersCache.timestamp < 15000) && _customersCache.shopId === sid) {
+        return _customersCache.data;
+      }
+      if (!params?.phone && _customersInFlight && _customersInFlight.shopId === sid) {
+        return _customersInFlight.promise;
+      }
+
+      const promise = (async () => {
+        try {
+          const res = await fetchAPI('/customers' + (params?.phone ? `?phone=${encodeURIComponent(params.phone)}` : ''), { method: 'GET' });
+          if (!params?.phone && Array.isArray(res) && sid && cacheKey) {
+            _customersCache = { data: res, timestamp: Date.now(), shopId: sid };
+            idbSet(cacheKey, res).catch(() => {});
+            setShopJson('pos_customers_cache', res, sid);
           }
+          return res;
+        } catch (err) {
+          if (isNetworkOfflineError(err) && sid && cacheKey) {
+            const cached = (await idbGet<any[]>(cacheKey)) || getShopJson<any[]>('pos_customers_cache', [], sid);
+            if (Array.isArray(cached) && cached.length > 0) {
+              if (params?.phone) {
+                const target = String(params.phone).replace(/\D/g, '').slice(-10);
+                return cached.filter((c) => String(c?.phone || '').replace(/\D/g, '').includes(target));
+              }
+              return cached;
+            }
+          }
+          throw err;
         }
-        throw err;
+      })();
+
+      if (!params?.phone) {
+        _customersInFlight = { promise, shopId: sid };
+      }
+      try {
+        return await promise;
+      } finally {
+        if (!params?.phone && _customersInFlight?.promise === promise) _customersInFlight = null;
       }
     },
-    create: (data: any) => fetchAPI('/customers', { method: 'POST', body: JSON.stringify(data) }),
-    update: (id: string, data: any) => fetchAPI(`/customers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    create: (data: any) => {
+      invalidateCustomersCache();
+      return fetchAPI('/customers', { method: 'POST', body: JSON.stringify(data) });
+    },
+    update: (id: string, data: any) => {
+      invalidateCustomersCache();
+      return fetchAPI(`/customers/${id}`, { method: 'PUT', body: JSON.stringify(data) });
+    },
     delete: async (id: string, itemData?: any) => {
       if (itemData) {
         addLocalRecycleItem('customer', itemData);
       }
+      invalidateCustomersCache();
       return fetchAPI(`/customers/${id}`, { method: 'DELETE' });
     },
-    getLedger: (id: string) => fetchAPI(`/customers/${id}/ledger`, { method: 'GET' })
+    getLedger: (id: string) => fetchAPI(`/customers/${id}/ledger`, { method: 'GET' }),
+    addFollowUp: (
+      id: string,
+      data: { channel: 'call' | 'whatsapp' | 'visit' | 'other'; note?: string; promisedDate?: string | null }
+    ) => {
+      invalidateCustomersCache();
+      return fetchAPI(`/customers/${encodeURIComponent(id)}/followup`, { method: 'POST', body: JSON.stringify(data) });
+    }
   },
   staff: {
     list: () => fetchAPI('/staff', { method: 'GET', timeoutMs: 45000 }),
@@ -575,6 +630,7 @@ export const api = {
           keepalive: bodyStr.length < 60000
         });
         invalidateProductsCache();
+        invalidateCustomersCache();
         return res;
       } catch (err: any) {
         console.warn('Network issue during checkout. Storing transaction in offline queue:', err.message);
@@ -713,7 +769,10 @@ export const api = {
         throw err;
       }
     },
-    create: (data: any) => fetchAPI('/udhar', { method: 'POST', body: JSON.stringify(data) })
+    create: (data: any) => {
+      invalidateCustomersCache();
+      return fetchAPI('/udhar', { method: 'POST', body: JSON.stringify(data) });
+    }
   },
   shops: {
     update: (data: any) => fetchAPI('/shops', { method: 'PUT', body: JSON.stringify(data) }),
@@ -721,7 +780,19 @@ export const api = {
   },
   shopBackup: {
     export: () => fetchAPI('/shop/backup', { method: 'GET', timeoutMs: 25000 }),
-    restore: (backup: any) => fetchAPI('/shop/restore', { method: 'POST', body: JSON.stringify(backup), timeoutMs: 30000 })
+    restore: (backup: any) => fetchAPI('/shop/restore', { method: 'POST', body: JSON.stringify(backup), timeoutMs: 30000 }),
+    getDriveConfig: () => fetchAPI('/shop/backup/gdrive/config', { method: 'GET', timeoutMs: 45000 }),
+    saveDriveConfig: (data: {
+      enabled: boolean;
+      mode: 'apps_script' | 'service_account';
+      time: string;
+      folderName?: string;
+      folderId?: string;
+      webhookUrl?: string;
+      webhookSecret?: string;
+      serviceAccountJson?: string;
+    }) => fetchAPI('/shop/backup/gdrive/config', { method: 'PUT', body: JSON.stringify(data), timeoutMs: 45000 }),
+    runDriveBackupNow: () => fetchAPI('/shop/backup/gdrive/run', { method: 'POST', timeoutMs: 60000 })
   },
   coupons: {
     validate: (data: { code: string; planName: string; price: number }) => fetchAPI('/coupons/validate', { method: 'POST', body: JSON.stringify(data) })
@@ -732,6 +803,30 @@ export const api = {
     markRead: (id: string) => fetchAPI(`/notifications/${id}/read`, { method: 'POST' }),
     markAllAsRead: () => fetchAPI('/notifications/read-all', { method: 'POST' }),
     markAllRead: () => fetchAPI('/notifications/read-all', { method: 'POST' })
+  },
+  orders: {
+    list: (params?: { status?: string; search?: string; date?: string; limit?: number }) => {
+      const qs = new URLSearchParams();
+      if (params?.status && params.status !== 'all') qs.set('status', params.status);
+      if (params?.search) qs.set('search', params.search);
+      if (params?.date) qs.set('date', params.date);
+      if (params?.limit) qs.set('limit', String(params.limit));
+      const q = qs.toString();
+      return fetchAPI('/orders' + (q ? `?${q}` : ''), { method: 'GET' });
+    },
+    get: (id: string) => fetchAPI(`/orders/${encodeURIComponent(id)}`, { method: 'GET' }),
+    create: (data: any) => fetchAPI('/orders', { method: 'POST', body: JSON.stringify(data) }),
+    updateStatus: (
+      id: string,
+      data: {
+        status: string;
+        note?: string;
+        assignedStaffName?: string;
+        rejectionReason?: string;
+        paymentStatus?: string;
+      }
+    ) => fetchAPI(`/orders/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify(data) }),
+    delete: (id: string) => fetchAPI(`/orders/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
   whatsapp: {
     status: async (shopId?: string) => {

@@ -2993,11 +2993,15 @@ export default function POS() {
         )}
 
         {/* Zepto-Style Quick-Commerce Product Cards Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3 md:overflow-y-auto md:flex-1 md:min-h-0 pr-0.5 pb-28 md:pb-4">
+        <div className="smooth-card-grid grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3 md:overflow-y-auto md:flex-1 md:min-h-0 pr-0.5 pb-28 md:pb-4">
           {loading ? (
-            <div className="col-span-full flex justify-center py-12">
-              <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-            </div>
+            Array.from({ length: 10 }).map((_, i) => (
+              <div key={i} className="rounded-2xl border border-border/50 bg-card p-2 space-y-2">
+                <div className="aspect-square w-full rounded-xl skeleton-shimmer" />
+                <div className="h-3.5 w-3/4 rounded skeleton-shimmer" />
+                <div className="h-3 w-1/2 rounded skeleton-shimmer" />
+              </div>
+            ))
           ) : visibleProducts.map(product => {
             const isLoose = Boolean((product as any).isLoose);
             const availableStock = Number(product.stock ?? 0);

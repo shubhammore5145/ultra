@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { Menu, LogOut, Bell, WifiOff, RefreshCw, Download, PanelLeftOpen, PanelLeftClose, Calculator } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -13,6 +13,7 @@ export default function Layout() {
   const { userData, shopData, logout } = useAuth();
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [offlineCount, setOfflineCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -21,11 +22,35 @@ export default function Layout() {
   const { canNativePrompt, isInstalled, promptInstall } = usePwaInstall();
   const navigate = useNavigate();
   const location = useLocation();
+  const mainRef = useRef<HTMLElement>(null);
   const isPosPage = location.pathname === '/pos';
   const [sidebarOverride, setSidebarOverride] = useState<{ path: string; collapsed: boolean } | null>(null);
   const sidebarCollapsed = sidebarOverride?.path === location.pathname ? sidebarOverride.collapsed : isPosPage;
   const toggleSidebar = () => setSidebarOverride({ path: location.pathname, collapsed: !sidebarCollapsed });
   const collapseSidebar = () => setSidebarOverride({ path: location.pathname, collapsed: true });
+
+  // Reset scroll cleanly when switching routes
+  useEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+  }, [location.pathname]);
+
+  // Idle background prefetch of hottest routes so switching to POS / Products is instant
+  useEffect(() => {
+    const prefetchHotRoutes = () => {
+      import('../pages/POS').catch(() => {});
+      import('../pages/Products').catch(() => {});
+      import('../pages/Udhar').catch(() => {});
+    };
+    const w = window as any;
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(prefetchHotRoutes, { timeout: 2500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = setTimeout(prefetchHotRoutes, 1500);
+    return () => clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     // Check initial offline queue
@@ -91,10 +116,16 @@ export default function Layout() {
           setUnreadNotifs(res.unreadCount);
         }
       } catch {}
+      try {
+        const ordersRes = await api.orders.list({ status: 'pending', limit: 1 });
+        if (ordersRes?.counts && typeof ordersRes.counts.pending === 'number') {
+          setPendingOrdersCount(ordersRes.counts.pending);
+        }
+      } catch {}
     };
 
     fetchUnread();
-    const interval = setInterval(fetchUnread, 90000);
+    const interval = setInterval(fetchUnread, 60000);
     return () => clearInterval(interval);
   }, []);
 
@@ -260,19 +291,26 @@ export default function Layout() {
       <div className="flex flex-1 overflow-hidden print:block print:overflow-visible print:h-auto">
         {/* Desktop Collapsible Sidebar */}
         <aside
-          className={`hidden md:block shrink-0 transition-all duration-200 ease-out overflow-hidden print:hidden ${
+          className={`hidden md:block shrink-0 transition-[width,opacity] duration-200 ease-out overflow-hidden print:hidden ${
             sidebarCollapsed ? 'w-0 opacity-0 pointer-events-none' : 'w-60 opacity-100'
           }`}
         >
           <Sidebar
             onCollapse={collapseSidebar}
             unreadNotifs={unreadNotifs}
+            pendingOrdersCount={pendingOrdersCount}
           />
         </aside>
 
         {/* Main Content with Native Touch Scrolling on Mobile */}
-        <main className={`flex-1 bg-background ${isPosPage ? 'md:overflow-hidden md:flex md:flex-col overflow-y-auto' : 'overflow-y-auto'} overscroll-y-contain print:block print:overflow-visible print:h-auto print:bg-white`}>
-          <div className={`${isPosPage ? 'p-2 sm:p-3 md:p-4 md:pb-4 max-w-full md:h-full md:flex md:flex-col min-h-0' : 'p-3 sm:p-4 pb-24 md:p-6 md:pb-6 max-w-7xl'} mx-auto w-full flex-1 print:p-0 print:m-0 print:max-w-none print:h-auto print:block`}>
+        <main
+          ref={mainRef}
+          className={`flex-1 bg-background ${isPosPage ? 'md:overflow-hidden md:flex md:flex-col overflow-y-auto' : 'overflow-y-auto'} overscroll-y-contain print:block print:overflow-visible print:h-auto print:bg-white`}
+        >
+          <div
+            key={location.pathname}
+            className={`${isPosPage ? 'p-2 sm:p-3 md:p-4 md:pb-4 max-w-full md:h-full md:flex md:flex-col min-h-0' : 'p-3 sm:p-4 pb-24 md:p-6 md:pb-6 max-w-7xl'} mx-auto w-full flex-1 animate-pageEnter print:p-0 print:m-0 print:max-w-none print:h-auto print:block print:animate-none`}
+          >
             <ErrorBoundary inline fallbackTitle="Screen Module Recovered">
               <Outlet />
             </ErrorBoundary>
@@ -290,6 +328,7 @@ export default function Layout() {
         isOpen={moreMenuOpen}
         onClose={() => setMoreMenuOpen(false)}
         unreadNotifs={unreadNotifs}
+        pendingOrdersCount={pendingOrdersCount}
         onOpenInstallModal={!isInstalled ? handleInstallPWA : undefined}
       />
 

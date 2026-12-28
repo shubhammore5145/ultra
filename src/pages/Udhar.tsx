@@ -4,14 +4,14 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { 
   Search, Loader2, IndianRupee, History, TrendingUp, TrendingDown, 
-  MessageCircle, BookOpen, X, Printer, Phone,
+  MessageCircle, BookOpen, X, Printer, Phone, Calendar, CalendarClock, BellRing,
   CheckCircle2, Send, ShieldCheck, ShieldAlert, Plus, UserPlus, User
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { usePlan } from '../contexts/PlanContext';
 import { sendOrFallbackWhatsApp, tryAutoSendWhatsAppSilently } from '../lib/whatsappDispatch';
-import type { Customer } from '../types';
+import type { Customer, UdharFollowUp } from '../types';
 
 interface LedgerEntry {
   id: string;
@@ -20,9 +20,52 @@ interface LedgerEntry {
   notes?: string;
   paymentMethod?: string;
   items?: any;
+  transactionDate?: string | null;
+  dueDate?: string | null;
   createdAt: string;
   entryType: 'sale' | 'udhar';
 }
+
+function getTodayIst(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+}
+
+function addDaysToIso(baseIso: string, days: number): string {
+  const parts = /^\d{4}-\d{2}-\d{2}$/.test(baseIso) ? baseIso.split('-').map(Number) : getTodayIst().split('-').map(Number);
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
+  return d.toISOString().slice(0, 10);
+}
+
+function formatShortDate(iso?: string | null): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+}
+
+function getDueStatus(customer: Customer, todayIso: string): {
+  state: 'overdue' | 'today' | 'upcoming' | 'none' | 'settled';
+  diffDays: number;
+  label: string;
+} {
+  const bal = Number(customer.balance || 0);
+  if (bal <= 0) return { state: 'settled', diffDays: 9999, label: 'Settled' };
+  const due = customer.nextDueDate;
+  if (!due || !/^\d{4}-\d{2}-\d{2}$/.test(due)) return { state: 'none', diffDays: 999, label: 'No due date' };
+  const [ty, tm, td] = todayIso.split('-').map(Number);
+  const [dy, dm, dd] = due.split('-').map(Number);
+  const diffDays = Math.round((Date.UTC(dy, dm - 1, dd) - Date.UTC(ty, tm - 1, td)) / 86400000);
+  if (diffDays < 0) return { state: 'overdue', diffDays, label: `Overdue ${Math.abs(diffDays)}d (${formatShortDate(due)})` };
+  if (diffDays === 0) return { state: 'today', diffDays, label: `Due Today (${formatShortDate(due)})` };
+  return { state: 'upcoming', diffDays, label: `Due in ${diffDays}d (${formatShortDate(due)})` };
+}
+
+const FOLLOWUP_QUICK_NOTES = [
+  'Promised to pay soon',
+  'Will send via UPI',
+  'Phone switched off / No answer',
+  'Asked for 1 week time',
+  'Shop visit done'
+];
 
 export default function Udhar() {
   const { shopData } = useAuth();
@@ -34,8 +77,19 @@ export default function Udhar() {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [amount, setAmount] = useState('');
   const [notes, setNotes] = useState('');
+  const [txDate, setTxDate] = useState(getTodayIst());
+  const [txDueDate, setTxDueDate] = useState('');
   const [transactionType, setTransactionType] = useState<'credit' | 'payment'>('payment');
   const [processing, setProcessing] = useState(false);
+
+  // Follow-up filters, sort & modal
+  const [dueFilter, setDueFilter] = useState<'all' | 'pending' | 'overdue' | 'today' | 'upcoming' | 'settled'>('all');
+  const [sortBy, setSortBy] = useState<'balance_desc' | 'overdue_first' | 'due_soonest' | 'name_asc'>('balance_desc');
+  const [followUpCustomer, setFollowUpCustomer] = useState<Customer | null>(null);
+  const [followUpChannel, setFollowUpChannel] = useState<UdharFollowUp['channel']>('call');
+  const [followUpNote, setFollowUpNote] = useState('');
+  const [followUpPromisedDate, setFollowUpPromisedDate] = useState('');
+  const [followUpSaving, setFollowUpSaving] = useState(false);
 
   // Bulk WhatsApp Reminder State
   const [showBulkModal, setShowBulkModal] = useState(false);
@@ -63,6 +117,8 @@ export default function Udhar() {
   const [directCreditLimit, setDirectCreditLimit] = useState('');
   const [directAmount, setDirectAmount] = useState('');
   const [directNotes, setDirectNotes] = useState('');
+  const [directTxDate, setDirectTxDate] = useState(getTodayIst());
+  const [directDueDate, setDirectDueDate] = useState('');
   const [directType, setDirectType] = useState<'credit' | 'payment'>('credit');
   const [directMatchedCustomer, setDirectMatchedCustomer] = useState<Customer | null>(null);
   const [showDirectSuggestions, setShowDirectSuggestions] = useState(false);
@@ -84,6 +140,8 @@ export default function Udhar() {
     setDirectCreditLimit('');
     setDirectAmount('');
     setDirectNotes('');
+    setDirectTxDate(getTodayIst());
+    setDirectDueDate('');
     setDirectType('credit');
     setShowDirectSuggestions(false);
     setShowDirectModal(true);
@@ -187,7 +245,9 @@ export default function Udhar() {
         customerId: targetCustomerId,
         amount: numAmount,
         type: directType,
-        notes: directNotes.trim() || defaultNote
+        notes: directNotes.trim() || defaultNote,
+        transactionDate: directTxDate || getTodayIst(),
+        dueDate: directType === 'credit' && directDueDate ? directDueDate : null
       });
 
       const custDisplayName = targetCustomer?.name || trimmedName;
@@ -195,11 +255,12 @@ export default function Udhar() {
       const prevBal = Number(targetCustomer?.balance || 0);
       const updatedBal = directType === 'payment' ? prevBal - numAmount : prevBal + numAmount;
       const shopName = shopData?.shopName || shopData?.name || 'Our Store';
+      const dueLine = directType === 'credit' && directDueDate ? `\nPromised Payment Date: *${formatShortDate(directDueDate)}*` : '';
 
       const waMsg =
         directType === 'payment'
           ? `🙏 *Payment Received - ${shopName}*\n\nHello ${custDisplayName},\nWe have received your payment of *₹${numAmount.toFixed(2)}*.\nUpdated Udhar Balance: *₹${Math.max(0, updatedBal).toFixed(2)}*\n\nThank you! 💐`
-          : `📝 *Udhar Entry Recorded - ${shopName}*\n\nHello ${custDisplayName},\n*₹${numAmount.toFixed(2)}* has been added to your Udhar account.\nTotal Outstanding Balance: *₹${updatedBal.toFixed(2)}*\n\nThank you! 🙏`;
+          : `📝 *Udhar Entry Recorded - ${shopName}*\n\nHello ${custDisplayName},\n*₹${numAmount.toFixed(2)}* has been added to your Udhar account.\nTotal Outstanding Balance: *₹${updatedBal.toFixed(2)}*${dueLine}\n\nThank you! 🙏`;
 
       let waAutoSent = false;
       if (custPhoneToSend.length === 10) {
@@ -257,6 +318,42 @@ export default function Udhar() {
     setTransactionType(type);
     setAmount('');
     setNotes('');
+    setTxDate(getTodayIst());
+    setTxDueDate(type === 'credit' ? (customer.nextDueDate || '') : '');
+  };
+
+  const openFollowUpModal = (customer: Customer) => {
+    setFollowUpCustomer(customer);
+    setFollowUpChannel('call');
+    setFollowUpNote('');
+    setFollowUpPromisedDate(customer.nextDueDate || '');
+  };
+
+  const handleSaveFollowUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!followUpCustomer) return;
+    if (!followUpNote.trim() && !followUpPromisedDate) {
+      alert('Please enter a follow-up note or pick a promised payment date.');
+      return;
+    }
+    setFollowUpSaving(true);
+    try {
+      await api.customers.addFollowUp(followUpCustomer.id, {
+        channel: followUpChannel,
+        note: followUpNote.trim(),
+        promisedDate: followUpPromisedDate || null
+      });
+      await fetchCustomers();
+      const name = followUpCustomer.name;
+      setFollowUpCustomer(null);
+      setFollowUpNote('');
+      setFollowUpPromisedDate('');
+      showToastBanner(`Follow-up saved for ${name}${followUpPromisedDate ? ` • Next due: ${formatShortDate(followUpPromisedDate)}` : ''}!`);
+    } catch (err: any) {
+      alert('Failed to save follow-up: ' + (err?.message || 'Unknown error'));
+    } finally {
+      setFollowUpSaving(false);
+    }
   };
 
   const handleTransaction = async (e: React.FormEvent) => {
@@ -288,14 +385,17 @@ export default function Udhar() {
         customerId: selectedCustomer.id,
         amount: numAmount,
         type: transactionType,
-        notes: notes || (transactionType === 'credit' ? 'Gave Udhar' : 'Received Payment')
+        notes: notes || (transactionType === 'credit' ? 'Gave Udhar' : 'Received Payment'),
+        transactionDate: txDate || getTodayIst(),
+        dueDate: transactionType === 'credit' && txDueDate ? txDueDate : (transactionType === 'payment' && txDueDate ? txDueDate : null)
       });
 
       const updatedBal = transactionType === 'payment' ? prevBal - numAmount : prevBal + numAmount;
       const shopName = shopData?.shopName || shopData?.name || 'Our Store';
+      const dueLine = transactionType === 'credit' && txDueDate ? `\nPromised Payment Date: *${formatShortDate(txDueDate)}*` : '';
       const waMsg = transactionType === 'payment'
         ? `🙏 *Payment Received - ${shopName}*\n\nHello ${selectedCustomer.name},\nWe have received your payment of *₹${numAmount.toFixed(2)}*.\nUpdated Udhar Balance: *₹${Math.max(0, updatedBal).toFixed(2)}*\n\nThank you! 💐`
-        : `📝 *Udhar Entry Recorded - ${shopName}*\n\nHello ${selectedCustomer.name},\n*₹${numAmount.toFixed(2)}* has been added to your Udhar account.\nTotal Outstanding Balance: *₹${updatedBal.toFixed(2)}*\n\nThank you! 🙏`;
+        : `📝 *Udhar Entry Recorded - ${shopName}*\n\nHello ${selectedCustomer.name},\n*₹${numAmount.toFixed(2)}* has been added to your Udhar account.\nTotal Outstanding Balance: *₹${updatedBal.toFixed(2)}*${dueLine}\n\nThank you! 🙏`;
 
       let waAutoSent = false;
       if (selectedCustomer.phone) {
@@ -346,7 +446,8 @@ export default function Udhar() {
       return;
     }
     const shopName = shopData?.shopName || shopData?.name || 'Our Store';
-    const text = `🙏 *Hello ${customer.name},*\n\nThis is a gentle reminder from *${shopName}*:\nYour outstanding balance is: *₹${Number(customer.balance || 0).toFixed(2)}*.\n\nPlease clear the balance at your earliest convenience. Feel free to contact us for any queries.\n\nThank you! 💐`;
+    const dueLine = customer.nextDueDate ? `\nPromised Payment Date: *${formatShortDate(customer.nextDueDate)}*` : '';
+    const text = `🙏 *Hello ${customer.name},*\n\nThis is a gentle reminder from *${shopName}*:\nYour outstanding balance is: *₹${Number(customer.balance || 0).toFixed(2)}*.${dueLine}\n\nPlease clear the balance at your earliest convenience. Feel free to contact us for any queries.\n\nThank you! 💐`;
 
     const res = await sendOrFallbackWhatsApp({
       phone: customer.phone,
@@ -415,10 +516,44 @@ export default function Udhar() {
     }
   };
 
-  const filteredCustomers = customers.filter(c => 
-    (c.name || '').toLowerCase().includes(searchTerm.toLowerCase()) || 
-    (c.phone && c.phone.includes(searchTerm))
-  );
+  const todayIst = getTodayIst();
+  const followUpSummary = useMemo(() => {
+    const out = { overdueCount: 0, overdueAmt: 0, todayCount: 0, todayAmt: 0, upcomingCount: 0, upcomingAmt: 0, settledCount: 0 };
+    for (const c of customers) {
+      const bal = Number(c.balance || 0);
+      const ds = getDueStatus(c, todayIst);
+      if (ds.state === 'overdue') { out.overdueCount++; out.overdueAmt += bal; }
+      else if (ds.state === 'today') { out.todayCount++; out.todayAmt += bal; }
+      else if (ds.state === 'upcoming') { out.upcomingCount++; out.upcomingAmt += bal; }
+      else if (ds.state === 'settled') { out.settledCount++; }
+    }
+    return out;
+  }, [customers, todayIst]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = searchTerm.toLowerCase();
+    const list = customers.filter((c) => {
+      const matchesSearch = (c.name || '').toLowerCase().includes(q) || (c.phone && c.phone.includes(searchTerm));
+      if (!matchesSearch) return false;
+      const bal = Number(c.balance || 0);
+      const ds = getDueStatus(c, todayIst);
+      if (dueFilter === 'pending') return bal > 0;
+      if (dueFilter === 'overdue') return ds.state === 'overdue';
+      if (dueFilter === 'today') return ds.state === 'today';
+      if (dueFilter === 'upcoming') return ds.state === 'upcoming';
+      if (dueFilter === 'settled') return bal <= 0;
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      if (sortBy === 'name_asc') return (a.name || '').localeCompare(b.name || '');
+      if (sortBy === 'overdue_first' || sortBy === 'due_soonest') {
+        const da = getDueStatus(a, todayIst).diffDays;
+        const db = getDueStatus(b, todayIst).diffDays;
+        if (da !== db) return da - db;
+      }
+      return Number(b.balance || 0) - Number(a.balance || 0);
+    });
+  }, [customers, searchTerm, dueFilter, sortBy, todayIst]);
 
   const totalUdhar = customers.reduce((sum, c) => sum + (Number(c.balance) > 0 ? Number(c.balance) : 0), 0);
 
@@ -499,15 +634,120 @@ export default function Udhar() {
         </div>
       )}
 
-      {/* Search Input */}
-      <div className="flex items-center gap-2 bg-card border rounded-xl p-2.5 shadow-sm max-w-md">
-        <Search className="h-5 w-5 text-muted-foreground ml-2" />
-        <Input 
-          className="border-0 shadow-none focus-visible:ring-0 text-sm bg-transparent" 
-          placeholder="Search by customer name or phone..." 
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-        />
+      {/* Smart Follow-Up KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => setDueFilter(dueFilter === 'overdue' ? 'all' : 'overdue')}
+          className={`text-left p-4 rounded-2xl border transition-all cursor-pointer ${
+            dueFilter === 'overdue' ? 'bg-rose-500/15 border-rose-500 ring-2 ring-rose-500/20' : 'bg-card border-border hover:border-rose-400/50'
+          }`}
+        >
+          <p className="text-[11px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-1">
+            <BellRing className="h-3.5 w-3.5" /> Overdue Follow-ups
+          </p>
+          <div className="flex items-baseline justify-between mt-1">
+            <span className="text-2xl font-black text-rose-600 dark:text-rose-400 tabular-nums">{followUpSummary.overdueCount}</span>
+            <span className="text-xs font-bold text-muted-foreground tabular-nums">₹{followUpSummary.overdueAmt.toFixed(0)}</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setDueFilter(dueFilter === 'today' ? 'all' : 'today')}
+          className={`text-left p-4 rounded-2xl border transition-all cursor-pointer ${
+            dueFilter === 'today' ? 'bg-amber-500/15 border-amber-500 ring-2 ring-amber-500/20' : 'bg-card border-border hover:border-amber-400/50'
+          }`}
+        >
+          <p className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1">
+            <CalendarClock className="h-3.5 w-3.5" /> Due Today
+          </p>
+          <div className="flex items-baseline justify-between mt-1">
+            <span className="text-2xl font-black text-amber-600 dark:text-amber-400 tabular-nums">{followUpSummary.todayCount}</span>
+            <span className="text-xs font-bold text-muted-foreground tabular-nums">₹{followUpSummary.todayAmt.toFixed(0)}</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setDueFilter(dueFilter === 'upcoming' ? 'all' : 'upcoming')}
+          className={`text-left p-4 rounded-2xl border transition-all cursor-pointer ${
+            dueFilter === 'upcoming' ? 'bg-blue-500/15 border-blue-500 ring-2 ring-blue-500/20' : 'bg-card border-border hover:border-blue-400/50'
+          }`}
+        >
+          <p className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 flex items-center gap-1">
+            <Calendar className="h-3.5 w-3.5" /> Upcoming Promised
+          </p>
+          <div className="flex items-baseline justify-between mt-1">
+            <span className="text-2xl font-black text-blue-600 dark:text-blue-400 tabular-nums">{followUpSummary.upcomingCount}</span>
+            <span className="text-xs font-bold text-muted-foreground tabular-nums">₹{followUpSummary.upcomingAmt.toFixed(0)}</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setDueFilter('pending')}
+          className={`text-left p-4 rounded-2xl border transition-all cursor-pointer ${
+            dueFilter === 'pending' ? 'bg-emerald-500/15 border-emerald-500 ring-2 ring-emerald-500/20' : 'bg-card border-border hover:border-emerald-400/50'
+          }`}
+        >
+          <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Pending Customers</p>
+          <div className="flex items-baseline justify-between mt-1">
+            <span className="text-2xl font-black text-foreground tabular-nums">{pendingCustomers.length}</span>
+            <span className="text-xs font-bold text-emerald-600 tabular-nums">{followUpSummary.settledCount} settled</span>
+          </div>
+        </button>
+      </div>
+
+      {/* Filter Chips, Search & Sort */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          {([
+            { k: 'all', label: `All (${customers.length})` },
+            { k: 'pending', label: `Pending (${pendingCustomers.length})` },
+            { k: 'overdue', label: `Overdue (${followUpSummary.overdueCount})` },
+            { k: 'today', label: `Due Today (${followUpSummary.todayCount})` },
+            { k: 'upcoming', label: `Upcoming (${followUpSummary.upcomingCount})` },
+            { k: 'settled', label: `Settled (${followUpSummary.settledCount})` }
+          ] as const).map((tab) => (
+            <button
+              key={tab.k}
+              type="button"
+              onClick={() => setDueFilter(tab.k)}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border transition-all cursor-pointer shrink-0 ${
+                dueFilter === tab.k
+                  ? tab.k === 'overdue'
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-primary text-primary-foreground border-primary'
+                  : 'bg-card text-muted-foreground border-border hover:text-foreground'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 bg-card border rounded-xl px-2.5 h-10 shadow-sm flex-1 lg:w-64">
+            <Search className="h-4 w-4 text-muted-foreground shrink-0" />
+            <Input 
+              className="border-0 shadow-none focus-visible:ring-0 text-sm bg-transparent h-8 px-1" 
+              placeholder="Search name or phone..." 
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+          </div>
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as any)}
+            className="h-10 rounded-xl border bg-card px-2.5 text-xs font-bold text-foreground cursor-pointer"
+          >
+            <option value="balance_desc">Highest Due</option>
+            <option value="overdue_first">Overdue First</option>
+            <option value="due_soonest">Due Date Soonest</option>
+            <option value="name_asc">Name A–Z</option>
+          </select>
+        </div>
       </div>
 
       {/* Customer Cards Grid */}
@@ -610,6 +850,44 @@ export default function Udhar() {
                     )}
                   </div>
                 </div>
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                  {(() => {
+                    const ds = getDueStatus(customer, todayIst);
+                    if (ds.state === 'overdue') {
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-700 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800">
+                          <BellRing className="h-3 w-3" /> {ds.label}
+                        </span>
+                      );
+                    }
+                    if (ds.state === 'today') {
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800">
+                          <CalendarClock className="h-3 w-3" /> {ds.label}
+                        </span>
+                      );
+                    }
+                    if (ds.state === 'upcoming') {
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-200 dark:border-blue-800">
+                          <Calendar className="h-3 w-3" /> {ds.label}
+                        </span>
+                      );
+                    }
+                    return null;
+                  })()}
+                  {customer.lastUdharDate && Number(customer.balance || 0) > 0 && (
+                    <span className="text-[10px] font-semibold text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
+                      Given: {formatShortDate(customer.lastUdharDate)}
+                    </span>
+                  )}
+                </div>
+                {customer.lastFollowUpAt && customer.lastFollowUpNote && (
+                  <p className="mt-2 text-[11px] bg-muted/50 border border-border/60 rounded-lg px-2.5 py-1.5 text-muted-foreground line-clamp-2">
+                    <strong className="text-foreground capitalize">{customer.lastFollowUpChannel || 'Note'}:</strong> {customer.lastFollowUpNote}{' '}
+                    <span className="text-[10px]">({new Date(customer.lastFollowUpAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })})</span>
+                  </p>
+                )}
               </div>
 
               <div className="mt-4 pt-3 border-t space-y-2">
@@ -647,25 +925,45 @@ export default function Udhar() {
                   );
                 })()}
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   <Button 
                     size="sm" 
                     variant="ghost" 
-                    className="flex-1 text-xs text-primary hover:bg-primary/10"
+                    className="flex-1 text-xs text-primary hover:bg-primary/10 px-2"
                     onClick={() => handleOpenLedger(customer)}
                   >
-                    <BookOpen className="h-3.5 w-3.5 mr-1" /> Passbook Statement
+                    <BookOpen className="h-3.5 w-3.5 mr-1" /> Passbook
                   </Button>
-                  {customer.balance > 0 && customer.phone && (
-                    <Button 
-                      size="sm" 
-                      variant="ghost" 
-                      className="text-xs text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 flex items-center"
-                      onClick={() => handleWhatsAppReminder(customer)}
-                      title="Send WhatsApp Reminder"
+                  {Number(customer.balance || 0) > 0 && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-xs text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 px-2"
+                      onClick={() => openFollowUpModal(customer)}
+                      title="Log Follow-Up & Next Due Date"
                     >
-                      <MessageCircle className="h-3.5 w-3.5 mr-1" /> Reminder
+                      <CalendarClock className="h-3.5 w-3.5 mr-1" /> Follow-Up
                     </Button>
+                  )}
+                  {customer.balance > 0 && customer.phone && (
+                    <>
+                      <a
+                        href={`tel:${customer.phone}`}
+                        title="Call Customer"
+                        className="inline-flex items-center justify-center h-8 w-8 rounded-md text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/30"
+                      >
+                        <Phone className="h-3.5 w-3.5" />
+                      </a>
+                      <Button 
+                        size="sm" 
+                        variant="ghost" 
+                        className="text-xs text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 px-2"
+                        onClick={() => handleWhatsAppReminder(customer)}
+                        title="Send WhatsApp Reminder"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                      </Button>
+                    </>
                   )}
                 </div>
               </div>
@@ -738,14 +1036,23 @@ export default function Udhar() {
 
                         return (
                           <tr key={entry.id} className="hover:bg-muted/30">
-                            <td className="p-3 text-muted-foreground">
-                              {new Date(entry.createdAt).toLocaleDateString('en-IN')}
+                            <td className="p-3 text-muted-foreground whitespace-nowrap">
+                              {entry.transactionDate
+                                ? formatShortDate(entry.transactionDate)
+                                : new Date(entry.createdAt).toLocaleDateString('en-IN')}
                             </td>
                             <td className="p-3">
                               <span className="font-medium text-foreground block">
                                 {entry.entryType === 'sale' ? `POS Bill #${entry.id.slice(-6).toUpperCase()}` : (entry.notes || 'Udhar Transaction')}
                               </span>
-                              {entry.paymentMethod && <span className="text-[10px] text-muted-foreground uppercase">{entry.paymentMethod}</span>}
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                {entry.paymentMethod && <span className="text-[10px] text-muted-foreground uppercase">{entry.paymentMethod}</span>}
+                                {entry.dueDate && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                                    Due: {formatShortDate(entry.dueDate)}
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="p-3 text-right font-bold text-red-600">
                               {isDebitUdhar ? `+₹${Number(entry.amount || 0).toFixed(2)}` : '-'}
@@ -758,6 +1065,30 @@ export default function Udhar() {
                       })}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {/* Follow-Up History inside Passbook */}
+              {Array.isArray(ledgerCustomer.followUps) && ledgerCustomer.followUps.length > 0 && (
+                <div className="pt-2 space-y-2">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                    <CalendarClock className="h-3.5 w-3.5 text-amber-500" /> Follow-Up History ({ledgerCustomer.followUps.length})
+                  </h3>
+                  <div className="space-y-1.5">
+                    {ledgerCustomer.followUps.slice(0, 10).map((fu) => (
+                      <div key={fu.id} className="p-2.5 rounded-xl bg-muted/40 border text-xs flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-bold capitalize text-foreground">{fu.channel}</span>
+                          <span className="text-muted-foreground"> • {fu.note}</span>
+                          {fu.byName && <span className="text-[10px] text-muted-foreground"> ({fu.byName})</span>}
+                        </div>
+                        <div className="text-right text-[10px] text-muted-foreground">
+                          <div>{new Date(fu.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</div>
+                          {fu.promisedDate && <div className="font-bold text-amber-700 dark:text-amber-300">Promised: {formatShortDate(fu.promisedDate)}</div>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -1056,6 +1387,48 @@ Thank you! 💐`}
                       </div>
                     </div>
 
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold flex items-center gap-1">
+                          <Calendar className="h-3.5 w-3.5 text-primary" /> {transactionType === 'payment' ? 'Payment Date' : 'Udhar Given Date'}
+                        </label>
+                        <Input
+                          type="date"
+                          value={txDate}
+                          onChange={(e) => setTxDate(e.target.value)}
+                          className="h-10 text-xs font-semibold"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold flex items-center gap-1">
+                          <CalendarClock className="h-3.5 w-3.5 text-amber-500" /> Promised Return Date
+                        </label>
+                        <Input
+                          type="date"
+                          value={txDueDate}
+                          onChange={(e) => setTxDueDate(e.target.value)}
+                          className="h-10 text-xs font-semibold"
+                        />
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {[3, 7, 15, 30].map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              onClick={() => setTxDueDate(addDaysToIso(txDate || getTodayIst(), d))}
+                              className="px-1.5 py-0.5 rounded bg-muted hover:bg-amber-100 dark:hover:bg-amber-950/60 text-[10px] font-bold cursor-pointer"
+                            >
+                              +{d}d
+                            </button>
+                          ))}
+                          {txDueDate && (
+                            <button type="button" onClick={() => setTxDueDate('')} className="px-1.5 py-0.5 rounded text-[10px] font-bold text-rose-500 hover:bg-rose-50 cursor-pointer">
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
                     <div className="space-y-1.5">
                       <label className="text-sm font-semibold">Notes / Details (Optional)</label>
                       <Input
@@ -1091,6 +1464,127 @@ Thank you! 💐`}
                   </>
                 );
               })()}
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Log Follow-Up & Next Promised Date Modal */}
+      {followUpCustomer && (
+        <div className="fixed inset-0 z-[165] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+          <div className="bg-card text-card-foreground border shadow-2xl rounded-3xl w-full max-w-md overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="p-5 border-b flex items-center justify-between bg-amber-500/10">
+              <div>
+                <h2 className="text-lg font-black flex items-center gap-2 text-foreground">
+                  <CalendarClock className="h-5 w-5 text-amber-600" /> Udhar Follow-Up
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {followUpCustomer.name} • Pending:{' '}
+                  <strong className="text-red-500">₹{Number(followUpCustomer.balance || 0).toFixed(2)}</strong>
+                </p>
+              </div>
+              <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setFollowUpCustomer(null)}>
+                <X className="h-5 w-5" />
+              </Button>
+            </div>
+
+            <form onSubmit={handleSaveFollowUp} className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="space-y-1.5">
+                <label className="font-bold text-sm">Follow-Up Method</label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([
+                    { k: 'call', label: 'Call' },
+                    { k: 'whatsapp', label: 'WhatsApp' },
+                    { k: 'visit', label: 'Visit' },
+                    { k: 'other', label: 'Note' }
+                  ] as const).map((ch) => (
+                    <button
+                      key={ch.k}
+                      type="button"
+                      onClick={() => setFollowUpChannel(ch.k)}
+                      className={`py-2 rounded-xl border font-bold cursor-pointer transition-colors ${
+                        followUpChannel === ch.k
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                      }`}
+                    >
+                      {ch.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="font-bold text-sm">Next Follow-Up / Promised Payment Date</label>
+                <Input
+                  type="date"
+                  value={followUpPromisedDate}
+                  onChange={(e) => setFollowUpPromisedDate(e.target.value)}
+                  className="h-10 font-semibold"
+                />
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {[1, 3, 7, 15, 30].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setFollowUpPromisedDate(addDaysToIso(getTodayIst(), d))}
+                      className="px-2 py-0.5 rounded-full bg-muted hover:bg-amber-100 dark:hover:bg-amber-950/60 text-[11px] font-bold cursor-pointer"
+                    >
+                      +{d}d
+                    </button>
+                  ))}
+                  {followUpPromisedDate && (
+                    <button type="button" onClick={() => setFollowUpPromisedDate('')} className="px-2 py-0.5 rounded-full text-[11px] font-bold text-rose-500 hover:bg-rose-50 cursor-pointer">
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="font-bold text-sm">Note / Customer Response</label>
+                <div className="flex flex-wrap gap-1 pb-1">
+                  {FOLLOWUP_QUICK_NOTES.map((qn) => (
+                    <button
+                      key={qn}
+                      type="button"
+                      onClick={() => setFollowUpNote(qn)}
+                      className="px-2 py-1 rounded-full bg-muted/70 hover:bg-primary/10 hover:text-primary border border-border/60 text-[10px] font-semibold cursor-pointer"
+                    >
+                      {qn}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={2}
+                  value={followUpNote}
+                  onChange={(e) => setFollowUpNote(e.target.value)}
+                  placeholder="e.g. Customer said he will pay ₹2000 on Monday evening"
+                  className="w-full rounded-xl border border-input bg-background p-2.5 text-xs font-medium"
+                />
+              </div>
+
+              {Array.isArray(followUpCustomer.followUps) && followUpCustomer.followUps.length > 0 && (
+                <div className="space-y-1.5 pt-1 border-t">
+                  <p className="text-[10px] font-bold uppercase text-muted-foreground">Recent Follow-Ups</p>
+                  <div className="space-y-1 max-h-32 overflow-y-auto">
+                    {followUpCustomer.followUps.slice(0, 5).map((fu) => (
+                      <div key={fu.id} className="p-2 rounded-lg bg-muted/40 flex justify-between gap-2 text-[11px]">
+                        <span><strong className="capitalize">{fu.channel}:</strong> {fu.note}</span>
+                        <span className="text-muted-foreground shrink-0">{new Date(fu.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <Button type="button" variant="outline" size="sm" onClick={() => setFollowUpCustomer(null)}>Cancel</Button>
+                <Button type="submit" size="sm" disabled={followUpSaving} className="bg-amber-600 hover:bg-amber-700 text-white font-bold px-5">
+                  {followUpSaving ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : null}
+                  Save Follow-Up
+                </Button>
+              </div>
             </form>
           </div>
         </div>
@@ -1359,6 +1853,53 @@ Thank you! 💐`}
                     className="h-12"
                   />
                 </div>
+              </div>
+
+              {/* Given Date & Promised Repayment / Due Date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-muted/30 border">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold flex items-center gap-1">
+                    <Calendar className="h-3.5 w-3.5 text-primary" />
+                    {directType === 'credit' ? 'Udhar Given Date' : 'Payment Date'}
+                  </label>
+                  <Input
+                    type="date"
+                    value={directTxDate}
+                    onChange={(e) => setDirectTxDate(e.target.value)}
+                    className="h-10 text-xs font-semibold bg-background"
+                  />
+                </div>
+
+                {directType === 'credit' && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold flex items-center gap-1">
+                      <CalendarClock className="h-3.5 w-3.5 text-amber-500" /> Promised Return Date
+                    </label>
+                    <Input
+                      type="date"
+                      value={directDueDate}
+                      onChange={(e) => setDirectDueDate(e.target.value)}
+                      className="h-10 text-xs font-semibold bg-background"
+                    />
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {[3, 7, 15, 30].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setDirectDueDate(addDaysToIso(directTxDate || getTodayIst(), d))}
+                          className="px-2 py-0.5 rounded bg-background border hover:border-amber-400 text-[10px] font-bold cursor-pointer"
+                        >
+                          +{d} days
+                        </button>
+                      ))}
+                      {directDueDate && (
+                        <button type="button" onClick={() => setDirectDueDate('')} className="px-1.5 py-0.5 rounded text-[10px] font-bold text-rose-500 hover:bg-rose-50 cursor-pointer">
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {(() => {

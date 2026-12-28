@@ -1,9 +1,8 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { PlanProvider } from './contexts/PlanContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
-import { ErrorBoundary } from './components/ErrorBoundary';
 import Layout from './components/Layout';
 
 // ── Lazy-loaded Route Components for Optimal Initial Page Load (<500ms) ─────
@@ -32,13 +31,24 @@ const SalesReturn = lazy(() => import('./pages/SalesReturn'));
 const FeaturesGuide = lazy(() => import('./pages/FeaturesGuide'));
 const CashCalculator = lazy(() => import('./pages/CashCalculator'));
 const Attendance = lazy(() => import('./pages/Attendance'));
+const OnlineOrders = lazy(() => import('./pages/OnlineOrders'));
+const CustomerStore = lazy(() => import('./pages/CustomerStore'));
 
-// Clean loading placeholder during code-split bundle fetching
+// Clean skeleton placeholder during code-split bundle fetching
 function PageFallback() {
   return (
-    <div className="flex-1 flex flex-col items-center justify-center min-h-[50vh] p-8 text-muted-foreground gap-3">
-      <div className="w-8 h-8 border-3 border-primary border-t-transparent rounded-full animate-spin" />
-      <span className="text-xs font-medium tracking-wide">Loading module...</span>
+    <div className="flex-1 w-full max-w-7xl mx-auto p-3 sm:p-6 space-y-4 animate-fadeIn">
+      <div className="flex items-center justify-between gap-4">
+        <div className="h-7 w-48 rounded-lg skeleton-shimmer" />
+        <div className="h-9 w-28 rounded-xl skeleton-shimmer" />
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="h-24 rounded-2xl skeleton-shimmer" />
+        <div className="h-24 rounded-2xl skeleton-shimmer" />
+        <div className="h-24 rounded-2xl skeleton-shimmer" />
+        <div className="h-24 rounded-2xl skeleton-shimmer" />
+      </div>
+      <div className="h-64 rounded-2xl skeleton-shimmer" />
     </div>
   );
 }
@@ -52,6 +62,7 @@ function App() {
             <Routes>
               <Route path="/login" element={<Login />} />
               <Route path="/receipt/:id" element={<Receipt />} />
+              <Route path="/store/:shopId" element={<CustomerStore />} />
               <Route path="/admin" element={<SuperAdmin />} />
               <Route path="/superadmin" element={<SuperAdmin />} />
               
@@ -62,6 +73,7 @@ function App() {
 
                   {/* Billing & Sales */}
                   <Route path="/pos" element={<ProtectedRoute requiredPermission="pos"><POS /></ProtectedRoute>} />
+                  <Route path="/orders" element={<ProtectedRoute requiredPermission="online_orders"><OnlineOrders /></ProtectedRoute>} />
                   <Route path="/bill-store" element={<ProtectedRoute requiredPermission="bill_store"><BillStore /></ProtectedRoute>} />
                   <Route path="/sales-return" element={<ProtectedRoute requiredPermission="pos"><SalesReturn /></ProtectedRoute>} />
                   <Route path="/barcode-print" element={<ProtectedRoute requiredPermission="barcode_print"><BarcodePrint /></ProtectedRoute>} />

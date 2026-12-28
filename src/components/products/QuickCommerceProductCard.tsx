@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Package, Dumbbell, Sparkles, ShoppingBasket, Plus, Minus, Edit, Trash2, IndianRupee } from 'lucide-react';
 import type { Product } from '../../types';
 
@@ -28,7 +29,7 @@ function getCategoryPlaceholder(category = '') {
   return { Icon: Package, bg: 'from-slate-100 to-zinc-100 dark:from-zinc-800 dark:to-zinc-900', color: 'text-slate-500' };
 }
 
-export function QuickCommerceProductCard({
+export const QuickCommerceProductCard = memo(function QuickCommerceProductCard({
   product,
   mode,
   displayPrice,
@@ -57,7 +58,7 @@ export function QuickCommerceProductCard({
   return (
     <div
       onClick={onCardClick}
-      className={`group flex flex-col bg-card text-card-foreground rounded-2xl p-2 transition-all duration-150 border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:shadow-sm ${
+      className={`group flex flex-col bg-card text-card-foreground rounded-2xl p-2 transition-[border-color,box-shadow] duration-150 border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:shadow-sm ${
         mode === 'pos' && isOutOfStock ? 'opacity-65 cursor-not-allowed' : onCardClick ? 'cursor-pointer' : ''
       }`}
     >
@@ -231,4 +232,4 @@ export function QuickCommerceProductCard({
       )}
     </div>
   );
-}
+});

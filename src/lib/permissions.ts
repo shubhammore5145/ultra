@@ -207,13 +207,14 @@ export function hasPermission(userData: UserData | null | undefined, permissionK
   // 1. Admin always has access to everything
   if (userData.role === 'admin') return true;
 
-  // 2. Common tools and staff QR attendance are accessible to all logged in users
+  // 2. Common tools, online orders, and staff QR attendance are accessible to all logged in users (Admin & Staff)
   if (
     permissionKey === 'notifications' ||
     permissionKey === 'support' ||
     permissionKey === 'attendance' ||
     permissionKey === 'guide' ||
-    permissionKey === 'calculator'
+    permissionKey === 'calculator' ||
+    permissionKey === 'online_orders'
   ) {
     return true;
   }

@@ -1,5 +1,8 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
-@import "tailwindcss";
+/* Only scan frontend sources so Tailwind v4 never walks backend/, .baileys_auth/, backups/, or dist_electron/ */
+@import "tailwindcss" source(none);
+@source "./";
+@source "../index.html";
 
 /* Use class-based dark mode (.dark on html) instead of OS dark mode */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -78,44 +81,71 @@
 
 @layer base {
   * { border-color: hsl(var(--border)); box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
+  html {
+    scroll-behavior: smooth;
+    text-rendering: optimizeLegibility;
+  }
   body {
-    font-family: 'Inter', system-ui, sans-serif;
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     overscroll-behavior-y: contain;
     font-feature-settings: "cv11","ss01";
   }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: hsl(var(--border)); border-radius: 3px; }
-  ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground) / 0.5); }
+  ::-webkit-scrollbar-thumb { background: hsl(var(--border)); border-radius: 9999px; transition: background 0.15s; }
+  ::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground) / 0.55); }
   .safe-area-bottom { padding-bottom: env(safe-area-inset-bottom, 0px); }
-  * { -webkit-overflow-scrolling: touch; }
   button, a, nav { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  button:not(:disabled), a[href] { touch-action: manipulation; }
   @media screen and (max-width: 768px) {
     input, select, textarea { font-size: 16px !important; }
   }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
 }
 
-@keyframes fadeInUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes fadeInUp { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes pageEnter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-@keyframes scaleIn { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+@keyframes scaleIn { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: scale(1); } }
 @keyframes slideInRight { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+@keyframes shimmerSlide { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
 
-.animate-fadeInUp { animation: fadeInUp 0.35s ease-out forwards; }
-.animate-fadeIn { animation: fadeIn 0.25s ease-out forwards; }
-.animate-scaleIn { animation: scaleIn 0.25s ease-out forwards; }
-.animate-slideInRight { animation: slideInRight 0.28s ease-out forwards; }
+.animate-fadeInUp { animation: fadeInUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.animate-pageEnter { animation: pageEnter 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.animate-fadeIn { animation: fadeIn 0.2s ease-out forwards; }
+.animate-scaleIn { animation: scaleIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.animate-slideInRight { animation: slideInRight 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 
-.stagger > * { animation: fadeInUp 0.35s ease-out forwards; opacity: 0; }
-.stagger > *:nth-child(1) { animation-delay: 0.05s; }
-.stagger > *:nth-child(2) { animation-delay: 0.1s; }
-.stagger > *:nth-child(3) { animation-delay: 0.15s; }
-.stagger > *:nth-child(4) { animation-delay: 0.2s; }
-.stagger > *:nth-child(5) { animation-delay: 0.25s; }
-.stagger > *:nth-child(6) { animation-delay: 0.3s; }
+.skeleton-shimmer {
+  background: linear-gradient(90deg, hsl(var(--muted)) 25%, hsl(var(--muted-foreground) / 0.12) 50%, hsl(var(--muted)) 75%);
+  background-size: 200% 100%;
+  animation: shimmerSlide 1.4s ease-in-out infinite;
+}
+
+/* Skip layout/paint for off-screen cards in large POS & catalog grids */
+.smooth-card-grid > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 230px;
+}
+
+.stagger > * { animation: fadeInUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.stagger > *:nth-child(1) { animation-delay: 0.03s; }
+.stagger > *:nth-child(2) { animation-delay: 0.06s; }
+.stagger > *:nth-child(3) { animation-delay: 0.09s; }
+.stagger > *:nth-child(4) { animation-delay: 0.12s; }
+.stagger > *:nth-child(5) { animation-delay: 0.15s; }
+.stagger > *:nth-child(6) { animation-delay: 0.18s; }
 
 .stat-card { background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 1rem; padding: 1.25rem; box-shadow: 0 1px 3px 0 hsl(var(--foreground) / 0.04); transition: box-shadow 0.2s, transform 0.2s; }
 .stat-card:hover { box-shadow: 0 4px 16px 0 hsl(var(--primary) / 0.08); transform: translateY(-1px); }
@@ -157,7 +187,7 @@
 .gradient-text { background: linear-gradient(135deg, hsl(var(--primary)), #a855f7); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
 .glass { background: hsl(var(--card) / 0.8); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid hsl(var(--border) / 0.5); }
 
-.nav-item { display: flex; align-items: center; gap: 0.75rem; border-radius: 0.75rem; padding: 0.625rem 0.875rem; font-size: 0.875rem; font-weight: 500; transition: all 0.15s; cursor: pointer; text-decoration: none; }
+.nav-item { display: flex; align-items: center; gap: 0.75rem; border-radius: 0.75rem; padding: 0.625rem 0.875rem; font-size: 0.875rem; font-weight: 500; transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease; cursor: pointer; text-decoration: none; }
 .nav-item-active { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); box-shadow: 0 2px 8px hsl(var(--primary) / 0.35); }
 .nav-item-inactive { color: hsl(var(--muted-foreground)); }
 .nav-item-inactive:hover { background: hsl(var(--muted)); color: hsl(var(--foreground)); }

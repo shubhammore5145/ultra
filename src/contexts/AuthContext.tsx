@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api, invalidateProductsCache } from '../lib/api';
+import { api, invalidateProductsCache, invalidateCustomersCache } from '../lib/api';
 import { auth, signOut } from '../lib/firebase';
 import { clearLegacyUnscopedCaches } from '../lib/shopStorage';
 import type { UserData, Shop } from '../types';
@@ -85,6 +85,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const resolvedShop = resolveShop(u, s);
     if (shopData?.shopId && resolvedShop?.shopId && shopData.shopId !== resolvedShop.shopId) {
       invalidateProductsCache();
+      invalidateCustomersCache();
       clearLegacyUnscopedCaches();
     }
     clearLegacyUnscopedCaches();
@@ -104,6 +105,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     localStorage.removeItem('auth_user');
     localStorage.removeItem('auth_shop');
     invalidateProductsCache();
+    invalidateCustomersCache();
     clearLegacyUnscopedCaches();
     try {
       signOut(auth);

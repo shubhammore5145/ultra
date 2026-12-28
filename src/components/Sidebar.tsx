@@ -1,6 +1,40 @@
 import { NavLink } from 'react-router-dom';
+
+const ROUTE_PREFETCHERS: Record<string, () => Promise<any>> = {
+  '/': () => import('../pages/Dashboard'),
+  '/pos': () => import('../pages/POS'),
+  '/orders': () => import('../pages/OnlineOrders'),
+  '/attendance': () => import('../pages/Attendance'),
+  '/bill-store': () => import('../pages/BillStore'),
+  '/sales-return': () => import('../pages/SalesReturn'),
+  '/products': () => import('../pages/Products'),
+  '/barcode-print': () => import('../pages/BarcodePrint'),
+  '/inventory': () => import('../pages/Inventory'),
+  '/customers': () => import('../pages/Customers'),
+  '/udhar': () => import('../pages/Udhar'),
+  '/staff': () => import('../pages/StaffManagement'),
+  '/analytics': () => import('../pages/Analytics'),
+  '/purchases': () => import('../pages/Purchases'),
+  '/expenses': () => import('../pages/Expenses'),
+  '/calculator': () => import('../pages/CashCalculator'),
+  '/reports': () => import('../pages/Reports'),
+  '/recycle-bin': () => import('../pages/RecycleBin'),
+  '/notifications': () => import('../pages/Notifications'),
+  '/settings': () => import('../pages/Settings'),
+  '/guide': () => import('../pages/FeaturesGuide'),
+  '/support': () => import('../pages/Support'),
+};
+
+const prefetchedRoutes = new Set<string>();
+function prefetchRoute(href: string) {
+  if (prefetchedRoutes.has(href)) return;
+  const loader = ROUTE_PREFETCHERS[href];
+  if (!loader) return;
+  prefetchedRoutes.add(href);
+  loader().catch(() => prefetchedRoutes.delete(href));
+}
 import { 
-  LayoutDashboard, ShoppingCart, Package, Users, CreditCard,
+  LayoutDashboard, ShoppingCart, ShoppingBag, Package, Users, CreditCard,
   FileText, Settings, ArrowLeftRight, Wallet,
   HelpCircle, ClipboardList, LogOut, X, Barcode, Bell,
   Receipt, TrendingUp, UserCheck, Trash2, Menu, RotateCcw,
@@ -12,6 +46,7 @@ import { hasPermission } from '../lib/permissions';
 const navItems = [
   { name: 'Dashboard', href: '/', icon: LayoutDashboard, permissionKey: 'dashboard', roles: ['admin'], color: 'text-indigo-500' },
   { name: 'POS Billing', href: '/pos', icon: ShoppingCart, permissionKey: 'pos', roles: ['admin', 'cashier'], color: 'text-emerald-500' },
+  { name: 'Online Orders', href: '/orders', icon: ShoppingBag, permissionKey: 'online_orders', roles: ['admin', 'cashier'], color: 'text-amber-500' },
   { name: 'QR Attendance', href: '/attendance', icon: QrCode, permissionKey: 'attendance', roles: ['admin', 'cashier'], color: 'text-emerald-600' },
   { name: 'Bill Store', href: '/bill-store', icon: Receipt, permissionKey: 'bill_store', roles: ['admin', 'cashier'], color: 'text-teal-500' },
   { name: 'Sales Return', href: '/sales-return', icon: RotateCcw, permissionKey: 'pos', roles: ['admin', 'cashier'], color: 'text-amber-500' },
@@ -36,15 +71,17 @@ const navItems = [
 /** Desktop Sidebar */
 export function Sidebar({
   onCollapse,
-  unreadNotifs = 0
+  unreadNotifs = 0,
+  pendingOrdersCount = 0
 }: {
   onCollapse?: () => void;
   unreadNotifs?: number;
+  pendingOrdersCount?: number;
 }) {
   const { userData, shopData, logout } = useAuth();
   const filteredNav = navItems.filter(item => {
     if (userData?.role === 'admin') return true;
-    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide' || item.permissionKey === 'calculator' || item.permissionKey === 'attendance') return true;
+    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide' || item.permissionKey === 'calculator' || item.permissionKey === 'attendance' || item.permissionKey === 'online_orders') return true;
     return hasPermission(userData, item.permissionKey);
   });
 
@@ -83,6 +120,9 @@ export function Sidebar({
               key={item.name}
               to={item.href}
               end={item.href === '/'}
+              onMouseEnter={() => prefetchRoute(item.href)}
+              onFocus={() => prefetchRoute(item.href)}
+              onTouchStart={() => prefetchRoute(item.href)}
               className={({ isActive }) =>
                 'nav-item ' + (isActive ? 'nav-item-active' : 'nav-item-inactive')
               }
@@ -94,6 +134,11 @@ export function Sidebar({
                   {item.href === '/notifications' && unreadNotifs > 0 && (
                     <span className="ml-auto text-[10px] font-black px-1.5 py-0.2 rounded-full bg-rose-500 text-white animate-pulse">
                       {unreadNotifs}
+                    </span>
+                  )}
+                  {item.href === '/orders' && pendingOrdersCount > 0 && (
+                    <span className="ml-auto text-[10px] font-black px-1.5 py-0.2 rounded-full bg-amber-500 text-white animate-pulse">
+                      {pendingOrdersCount}
                     </span>
                   )}
                 </>
@@ -175,17 +220,19 @@ export function MobileMoreMenu({
   isOpen, 
   onClose,
   unreadNotifs = 0,
+  pendingOrdersCount = 0,
   onOpenInstallModal
 }: { 
   isOpen: boolean; 
   onClose: () => void;
   unreadNotifs?: number;
+  pendingOrdersCount?: number;
   onOpenInstallModal?: () => void;
 }) {
   const { userData, shopData, logout } = useAuth();
   const allItems = navItems.filter(item => {
     if (userData?.role === 'admin') return true;
-    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide' || item.permissionKey === 'calculator' || item.permissionKey === 'attendance') return true;
+    if (item.permissionKey === 'notifications' || item.permissionKey === 'support' || item.permissionKey === 'guide' || item.permissionKey === 'calculator' || item.permissionKey === 'attendance' || item.permissionKey === 'online_orders') return true;
     return hasPermission(userData, item.permissionKey);
   });
 
@@ -235,6 +282,11 @@ export function MobileMoreMenu({
                     {item.href === '/notifications' && unreadNotifs > 0 && (
                       <span className="ml-auto text-[10px] font-black px-1.5 py-0.2 rounded-full bg-rose-500 text-white animate-pulse">
                         {unreadNotifs}
+                      </span>
+                    )}
+                    {item.href === '/orders' && pendingOrdersCount > 0 && (
+                      <span className="ml-auto text-[10px] font-black px-1.5 py-0.2 rounded-full bg-amber-500 text-white animate-pulse">
+                        {pendingOrdersCount}
                       </span>
                     )}
                   </>
